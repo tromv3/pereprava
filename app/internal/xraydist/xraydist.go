@@ -92,14 +92,23 @@ func ExtractNames(archive []byte, names, optional []string) (map[string][]byte, 
 			if f.Name != want {
 				continue
 			}
+			if _, exists := out[want]; exists {
+				return nil, fmt.Errorf("duplicate archive entry: %s", want)
+			}
+			if f.UncompressedSize64 > maxArchive {
+				return nil, fmt.Errorf("archive entry too large: %s", want)
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
 			}
-			data, err := io.ReadAll(io.LimitReader(rc, maxArchive))
+			data, err := io.ReadAll(io.LimitReader(rc, maxArchive+1))
 			rc.Close()
 			if err != nil {
 				return nil, err
+			}
+			if len(data) > maxArchive {
+				return nil, fmt.Errorf("archive entry too large: %s", want)
 			}
 			out[want] = data
 		}

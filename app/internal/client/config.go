@@ -3,7 +3,9 @@ package client
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"runtime"
+	"strings"
 )
 
 // Options — как работает клиент.
@@ -12,8 +14,33 @@ type Options struct {
 	HTTPPort  int  // локальный HTTP-прокси на 127.0.0.1, его ставит системный прокси
 	TUN       bool // весь трафик компьютера через виртуальный адаптер (нужны права администратора)
 	// Сайты и адреса, которые идут напрямую, мимо сервера (например, сайты своей страны).
-	DirectDomains []string
-	DirectIPs     []string
+	DirectDomains   []string
+	DirectIPs       []string
+	DirectProcesses []string
+	DNSServers      string // IPv4 addresses separated by commas or whitespace; TUN only.
+}
+
+// ParseDNSServers validates resolver addresses without resolving hostnames locally.
+func ParseDNSServers(input string) ([]string, error) {
+	if strings.TrimSpace(input) == "" {
+		return []string{"1.1.1.1", "8.8.8.8"}, nil
+	}
+	var result []string
+	seen := map[string]bool{}
+	for _, raw := range strings.FieldsFunc(input, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' || r == '\r' }) {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			return nil, errors.New("DNS: укажите IPv4-адреса резолверов через запятую")
+		}
+		if !seen[ip.String()] {
+			result = append(result, ip.String())
+			seen[ip.String()] = true
+		}
+	}
+	if len(result) == 0 || len(result) > 4 {
+		return nil, errors.New("DNS: требуется от 1 до 4 адресов")
+	}
+	return result, nil
 }
 
 // TunName — имя адаптера Wintun.
@@ -21,6 +48,9 @@ const TunName = "Pereprava"
 
 // Config собирает конфиг локального Xray.
 func Config(l Link, o Options) ([]byte, error) {
+	if len(o.DirectProcesses) > 0 && !o.TUN {
+		return nil, errors.New("Исключения приложений доступны только в режиме TUN")
+	}
 	if l.UUID == "" {
 		return nil, errors.New("нет ссылки на сервер")
 	}
@@ -50,11 +80,19 @@ func Config(l Link, o Options) ([]byte, error) {
 			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls"}, "routeOnly": true}},
 	}
 	var rules []any
+	var dnsServers []string
 	if o.TUN {
+		var err error
+		dnsServers, err = ParseDNSServers(o.DNSServers)
+		if err != nil {
+			return nil, err
+		}
+		// Internal resolver traffic must take priority over split-routing rules.
+		rules = append(rules, map[string]any{"inboundTag": []string{"dns-upstream"}, "outboundTag": "proxy"})
 		tun := map[string]any{
 			"name": TunName, "mtu": 1500,
 			"gateway": []string{"172.19.0.1/30"},
-			"dns":     []string{"1.1.1.1", "8.8.8.8"},
+			"dns":     dnsServers,
 			// Весь IPv4 в адаптер; исходящие Xray привязаны к физическому адаптеру, поэтому петли нет.
 			"autoSystemRoutingTable": []string{"0.0.0.0/0"},
 			"autoOutboundsInterface": "auto",
@@ -83,6 +121,9 @@ func Config(l Link, o Options) ([]byte, error) {
 	if len(o.DirectIPs) > 0 {
 		rules = append(rules, map[string]any{"ip": o.DirectIPs, "outboundTag": "direct"})
 	}
+	if len(o.DirectProcesses) > 0 {
+		rules = append(rules, map[string]any{"inboundTag": []string{"tun"}, "process": o.DirectProcesses, "outboundTag": "direct"})
+	}
 	outbounds := []any{proxy,
 		map[string]any{"tag": "direct", "protocol": "freedom"},
 		map[string]any{"tag": "block", "protocol": "blackhole"},
@@ -95,7 +136,7 @@ func Config(l Link, o Options) ([]byte, error) {
 	}
 	if o.TUN {
 		cfg["outbounds"] = append(outbounds, map[string]any{"tag": "dns", "protocol": "dns"})
-		cfg["dns"] = map[string]any{"servers": []string{"1.1.1.1", "8.8.8.8"}, "queryStrategy": "UseIPv4"}
+		cfg["dns"] = map[string]any{"tag": "dns-upstream", "servers": dnsServers, "queryStrategy": "UseIPv4"}
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

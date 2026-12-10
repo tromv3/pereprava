@@ -13,9 +13,13 @@
   exitctl direct builtin [add|remove <запись>] [--json]
                                    встроенные списки «напрямую»: geosite:, domain:, geoip:, IP/сеть
   exitctl direct country <код>     встроенные списки для страны моста (ru, by, kz...)
+  exitctl interface-plan <вход> <выход> --json  проверка адресов без изменений
+  exitctl interface-trial <вход> <выход> --confirm  экспериментальная привязка с таймером отмены
+  exitctl interface-confirm <token> --confirm     подтверждение после проверки клиентской связи
+  exitctl interface-reset --confirm               снять созданную привязку
   exitctl sni set <домен> [--ip IP] [--tries N] [--no-check] [--keep-old] [--json]
                                    сменить SNI на мосту, простом сервере или выходе (проверяется перед применением);
-                                   --keep-old оставляет прежний SNI рабочим (плавная смена)
+                                   --keep-old сохраняет прежние имена в serverNames
   exitctl sni check <домен> [--ip IP] [--tries N] [--json]
                                    проверить домен для SNI (код выхода 1 — не подходит)
   exitctl sni scan [--ip IP] [--role bridge|exit] [--top N] [--workers N] [--max-checks N] [--json]
@@ -113,16 +117,33 @@ def load(path, default=None):
         if default is not None:
             return default
         die(f"не найден {path}")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
 def save(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    # Unique temporary file: do not follow an existing .tmp symlink.
+    # Keep access permissions and service ownership when replacing a config.
+    old = os.stat(path) if os.path.exists(path) else None
+    fd, tmp = tempfile.mkstemp(prefix=".exitctl-", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            if old is not None:
+                if hasattr(os, "fchown"):
+                    os.fchown(f.fileno(), old.st_uid, old.st_gid)
+                os.chmod(tmp, old.st_mode & 0o777)
+            elif path in (BASE, EXITS, EXIT_CONF):
+                # Xray may run as nobody; keep compatibility with installer.
+                os.chmod(tmp, 0o644)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+
 
 
 def exits_list(ex):
@@ -153,31 +174,55 @@ def sync_fallback(base, ex):
         b.pop("fallbackTag", None)
 
 
-def write_and_test(base, ex, conf_path=None):
-    """Сохранить и проверить конфиг; при ошибке откатить.
+def restore_config(backups):
+    """Restore previous files, including their absence."""
+    for path, backup in backups.items():
+        if backup is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+        else:
+            shutil.copy2(backup, path)
 
-    conf_path — проверить одиночный конфиг через -config вместо -confdir (выход);
-    тогда 20_exits.json не трогается.
-    """
+
+def write_and_test(base, ex, conf_path=None):
+    """Write and validate configuration; return rollback information."""
     backups = {}
     targets = (BASE, EXITS) if conf_path is None else (conf_path,)
     for p in targets:
         if os.path.exists(p):
             shutil.copy2(p, p + ".bak")
             backups[p] = p + ".bak"
-    if conf_path is None:
-        save(BASE, base)
-        save(EXITS, ex)
-        args = [XRAY, "run", "-test", "-confdir", CONF_DIR]
-    else:
-        save(conf_path, base)
-        args = [XRAY, "run", "-test", "-config", conf_path]
-    test = subprocess.run(args, capture_output=True, text=True)
-    if test.returncode != 0:
-        for p, b in backups.items():
-            shutil.copy2(b, p)
-        out = (test.stdout + test.stderr).strip().splitlines()
-        die("конфиг не прошёл проверку, изменения отменены:\n  " + "\n  ".join(out[-5:]))
+        else:
+            backups[p] = None
+    try:
+        if conf_path is None:
+            save(BASE, base)
+            save(EXITS, ex)
+            args = [XRAY, "run", "-test", "-confdir", CONF_DIR]
+        else:
+            save(conf_path, base)
+            args = [XRAY, "run", "-test", "-config", conf_path]
+        test = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        if test.returncode != 0:
+            out = (test.stdout + test.stderr).strip().splitlines()
+            die("конфиг не прошёл проверку, изменения отменены:\n  " + "\n  ".join(out[-5:]))
+    except (Exception, SystemExit):
+        restore_config(backups)
+        raise
+    return backups
+
+
+def restart_or_rollback(backups):
+    try:
+        restart_xray()
+    except (Exception, SystemExit):
+        restore_config(backups)
+        try:
+            restart_xray()
+        except (Exception, SystemExit):
+            die("Предыдущий конфиг восстановлен, но Xray не запустился; смотрите journalctl -u xray")
+        raise
+
 
 
 def restart_xray():
@@ -189,11 +234,11 @@ def restart_xray():
         meta = load_meta()
         if collect_traffic(meta):
             save_meta(meta)
-    r = subprocess.run(["systemctl", "restart", "xray"], capture_output=True, text=True)
+    r = subprocess.run(["systemctl", "restart", "xray"], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         die("не удалось перезапустить xray: " + r.stderr.strip())
     time.sleep(1)
-    st = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True)
+    st = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True, timeout=15)
     if st.stdout.strip() != "active":
         die("xray не запустился, смотрите: journalctl -u xray -n 50")
     print("Xray перезапущен.")
@@ -201,8 +246,7 @@ def restart_xray():
 
 def apply(base, ex, conf_path=None):
     """Сохранить, проверить конфиг, перезапустить; при ошибке проверки откатить."""
-    write_and_test(base, ex, conf_path)
-    restart_xray()
+    restart_or_rollback(write_and_test(base, ex, conf_path))
 
 
 def live_ok(base, needed):
@@ -265,7 +309,7 @@ def apply_routing_change(base, ex, old_ex):
     if upgrade_api(base, LIVE_SERVICES) or not live_ok(base, LIVE_SERVICES):
         apply(base, ex)
         return True
-    write_and_test(base, ex)
+    backups = write_and_test(base, ex)
     old = {o["tag"]: o for o in exits_list(old_ex)}
     new = {o["tag"]: o for o in exits_list(ex)}
     changed = [t for t in new if t in old and new[t] != old[t]]
@@ -279,7 +323,7 @@ def apply_routing_change(base, ex, old_ex):
         print("Изменение применено без перезапуска Xray.")
         return False
     print("Не удалось применить изменение на лету, перезапускаю Xray.")
-    restart_xray()
+    restart_or_rollback(backups)
     return True
 
 
@@ -292,7 +336,7 @@ def apply_users_change(base, ex, added=(), removed=()):
     if not live_users_ok(base):
         apply(base, ex)
         return True
-    write_and_test(base, ex)
+    backups = write_and_test(base, ex)
     ok = True
     if added:
         ib = json.loads(json.dumps(inbound_in(base)))
@@ -304,7 +348,7 @@ def apply_users_change(base, ex, added=(), removed=()):
         print("Изменение применено без перезапуска Xray.")
         return False
     print("Не удалось применить изменение на лету, перезапускаю Xray.")
-    restart_xray()
+    restart_or_rollback(backups)
     return True
 
 
@@ -398,7 +442,10 @@ def cmd_list(as_json=False):
         rows = []
         for o in items:
             a, p, t = info(o)
-            rows.append({"name": o["tag"][len(PREFIX):], "address": a, "port": p, "transport": t})
+            ss = o.get("streamSettings", {})
+            security = ss.get("security")
+            tls = ss.get("realitySettings" if security == "reality" else "tlsSettings") or {}
+            rows.append({"name": o["tag"][len(PREFIX):], "address": a, "port": p, "transport": t, "sni": tls.get("serverName")})
         print(json.dumps({"pinned": pinned[len(PREFIX):] if pinned else None, "exits": rows},
                          ensure_ascii=False, indent=2))
         return
@@ -1112,8 +1159,7 @@ def sni_set(raw_domain, server_ip=None, tries=3, no_check=False, keep_old=False,
     Домен проверяется так же, как в sni check. UUID и ключи Reality не меняются:
     в ссылках пользователей отличается только sni, их нужно выдать заново.
 
-    keep_old — плавная смена: прежний SNI остаётся в serverNames, и старые ссылки
-    продолжают работать. Прежний можно убрать потом: sni set на тот же домен без --keep-old.
+    keep_old сохраняет прежние имена в serverNames; старые ссылки необходимо проверить. Прежний можно убрать потом: sni set на тот же домен без --keep-old.
 
     На выходе, открытом для клиентов (exit open), смена не поддерживается:
     закройте выход для клиентов (exitctl exit close) и смените SNI.
@@ -1122,6 +1168,8 @@ def sni_set(raw_domain, server_ip=None, tries=3, no_check=False, keep_old=False,
     if not domain:
         die(f"{raw_domain!r} — не доменное имя")
     has_exit, has_base = real_exit_conf(), os.path.exists(BASE)
+    if has_exit and not has_base and not is_ours():
+        die("это чужая установка Xray; смена SNI отменена")
     if has_exit and has_base:
         die("это выход, открытый для клиентов (exit open): сначала закройте его для клиентов "
             "(exitctl exit close), затем смените SNI")
@@ -1141,15 +1189,16 @@ def sni_set(raw_domain, server_ip=None, tries=3, no_check=False, keep_old=False,
             rs = inbound_in(conf)["streamSettings"]["realitySettings"]
     except (KeyError, IndexError, TypeError):
         die("в конфиге нет realitySettings: на этом сервере SNI не меняется")
-    old = rs["serverNames"][0]
-
     names = list(rs.get("serverNames", []))
+    old = current_sni(rs)
     new_names = list(dict.fromkeys(names + [domain])) if keep_old else [domain]
     dest = f"{domain}:443"
-    if rs.get("serverNames") == new_names and rs.get("dest") == dest:
+    target_fields = [key for key in ("target", "dest") if key in rs] or ["dest"]
+    mode = "exit" if has_exit else ("bridge" if conf.get("routing", {}).get("balancers") else "simple")
+    if rs.get("serverNames") == new_names and all(rs.get(key) == dest for key in target_fields):
         rep = {"old": old, "new": domain, "changed": False, "check": None,
                "keep_old": keep_old, "serverNames": new_names,
-               "mode": "exit" if has_exit else "bridge"}
+               "mode": mode}
         if as_json:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
         else:
@@ -1163,7 +1212,8 @@ def sni_set(raw_domain, server_ip=None, tries=3, no_check=False, keep_old=False,
             lines = [f'  [{c["id"]}] {c["message"]}' for c in check["checks"] if c["status"] == "fail"]
             die("домен не подходит для SNI, ничего не менялось:\n" + "\n".join(lines))
 
-    rs["dest"] = dest
+    for key in target_fields:
+        rs[key] = dest
     rs["serverNames"] = new_names
     # apply печатает «Конфиг OK» / «Xray перезапущен» — в --json это уходит в stderr.
     with contextlib.redirect_stdout(sys.stderr if as_json else sys.stdout):
@@ -1171,14 +1221,14 @@ def sni_set(raw_domain, server_ip=None, tries=3, no_check=False, keep_old=False,
     rep = {"old": old, "new": domain, "changed": True,
            "check": check["verdict"] if check else None,
            "keep_old": keep_old, "serverNames": rs["serverNames"],
-           "mode": "exit" if has_exit else "bridge"}
+           "mode": mode}
     if as_json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         print(f"SNI изменён: {old} → {domain}. Xray перезапущен.")
         if keep_old and len(rs["serverNames"]) > 1:
             print("Прежний SNI «" + ", ".join(n for n in rs["serverNames"] if n != domain)
-                  + "» оставлен рабочим: старые ссылки продолжат работать.")
+                  + "» оставлен в списке разрешённых имён; проверьте старые ссылки после смены target.")
             print("Убрать прежний потом: exitctl sni set " + domain + " (без --keep-old).")
         else:
             print("UUID и ключи Reality прежние; sni в ссылках стал другим.")
@@ -1430,7 +1480,17 @@ def ensure_cron():
 
 
 def users_report(base, host, meta=None):
-    host = host or detect_server_ip()
+    if not host:
+        # For a bound inbound, the ordinary outgoing public IP may be the wrong endpoint.
+        listen = inbound_in(base).get("listen")
+        if listen and listen not in ("0.0.0.0", "::"):
+            try:
+                addr = ipaddress.IPv4Address(listen)
+                host = str(addr) if addr.is_global else None
+            except ValueError:
+                host = None
+        else:
+            host = detect_server_ip()
     pub = public_key(base)
     traffic = user_traffic()
     meta = meta or load_meta()
@@ -1503,6 +1563,12 @@ def cmd_user(a):
     if opts["host"] and not re.fullmatch(r"[A-Za-z0-9.-]+", opts["host"]):
         die(f'--host: неверный адрес {opts["host"]}')
     as_json, host = opts["json"], opts["host"]
+
+    if action == "enforce" and name is None:
+        # Existing periodic maintenance also recovers a trial whose transient
+        # timer disappeared (e.g. reboot). Keep JSON output clean.
+        with contextlib.redirect_stdout(sys.stderr):
+            recover_expired_interface_trial()
 
     base, ex = load(BASE), load(EXITS, {"outbounds": []})
     meta = load_meta()
@@ -1664,7 +1730,7 @@ def cmd_user(a):
 
 def read_file(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     except OSError:
         return None
@@ -1818,11 +1884,247 @@ def current_sni(rs):
     serverNames[0] устаревает после плавной смены (--keep-old): прежний остаётся
     в списке ради старых ссылок.
     """
-    dest = (rs.get("dest") or "").strip()
-    if dest:
-        return dest.split(":")[0]
     names = rs.get("serverNames") or []
+    dest = rs.get("target") or rs.get("dest")
+    if isinstance(dest, str):
+        host = dest.rsplit(":", 1)[0].rstrip(".").lower()
+        if host in names:
+            return host
     return names[-1] if names else None
+
+
+def ip_json(*args):
+    raw = run_text("ip", "-j", *args)
+    try:
+        value = json.loads(raw) if raw is not None else None
+    except ValueError:
+        return None
+    return value if isinstance(value, list) and all(isinstance(item, dict) for item in value) else None
+
+
+def network_inventory():
+    """Read-only network snapshot; never modifies interfaces or routing."""
+
+    interfaces = ip_json("address", "show")
+    routes4 = ip_json("-4", "route", "show", "table", "all")
+    routes6 = ip_json("-6", "route", "show", "table", "all")
+    rules4 = ip_json("-4", "rule", "show")
+    rules6 = ip_json("-6", "rule", "show")
+    if interfaces is None:
+        return None
+    return {
+        "interfaces": [{"name": item.get("ifname"), "state": item.get("operstate"),
+                        "addresses": [{"address": a.get("local"), "prefix": a.get("prefixlen"),
+                                       "family": a.get("family"), "scope": a.get("scope")}
+                                      for a in item.get("addr_info", [])]}
+                       for item in interfaces if item.get("ifname")],
+        "default_routes": None if routes4 is None or routes6 is None else [
+            {"family": family, "interface": r.get("dev"), "gateway": r.get("gateway"),
+             "metric": r.get("metric"), "table": r.get("table", "main")}
+            for family, routes in (("IPv4", routes4), ("IPv6", routes6))
+            for r in routes if r.get("dst") == "default"],
+        "policy_rules": None if rules4 is None or rules6 is None else [
+            {"family": family, **{key: r[key] for key in ("priority", "src", "dst", "table", "iif", "oif", "fwmark", "action") if key in r}}
+            for family, rules in (("IPv4", rules4), ("IPv6", rules6)) for r in rules],
+    }
+
+
+def interface_route_check(source, interface, destination):
+    """Ask the kernel for a route without sending traffic or forcing an interface."""
+    rows = ip_json("-4", "route", "get", destination, "from", source)
+    route = rows[0] if rows and len(rows) == 1 else None
+    dev = route.get("dev") if route else None
+    if not dev or route.get("type", "unicast") != "unicast":
+        status = "unknown"
+    else:
+        status = "match" if dev == interface else "mismatch"
+    return {"destination": destination, "interface": dev,
+            "gateway": route.get("gateway") if route else None, "status": status}
+
+
+def interface_plan(incoming, outgoing):
+    """Read-only IPv4 binding preview. No routes or config files are changed."""
+    try:
+        addresses = [ipaddress.IPv4Address(value) for value in (incoming, outgoing)]
+    except ValueError:
+        die("укажите два IPv4-адреса интерфейсов")
+    if any(not a.is_global and not a.is_private or a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast for a in addresses):
+        die("нужны обычные локальные адреса сетевых интерфейсов")
+    inventory = network_inventory()
+    if inventory is None:
+        die("не удалось получить сетевые интерфейсы")
+    def owner(address):
+        matches = [i for i in inventory["interfaces"] if any(a["address"] == str(address) and a["family"] == "inet" and a["scope"] == "global" for a in i["addresses"])]
+        if len(matches) != 1:
+            die(f"адрес {address} не принадлежит однозначно одному интерфейсу")
+        return matches[0]
+    entry, egress = (owner(a) for a in addresses)
+    if entry["name"] == egress["name"]:
+        die("выберите разные интерфейсы")
+    checks = [interface_route_check(str(addresses[1]), egress["name"], target)
+              for target in ("1.1.1.1", "8.8.8.8")]
+    states_ok = all(i["state"] in ("UP", "UNKNOWN") for i in (entry, egress))
+    route_status = ("mismatch" if any(c["status"] == "mismatch" for c in checks)
+                    else "match" if states_ok and all(c["status"] == "match" for c in checks)
+                    else "unknown")
+    return {"incoming": {"interface": entry["name"], "address": str(addresses[0]), "state": entry["state"]},
+            "outgoing": {"interface": egress["name"], "address": str(addresses[1]), "state": egress["state"]},
+            "routes": [r for r in (inventory["default_routes"] or []) if r["interface"] == egress["name"] and r["family"] == "IPv4"],
+            "routes_known": inventory["default_routes"] is not None,
+            "route_checks": checks, "route_status": route_status,
+            "preview": {"inbound": {"listen": str(addresses[0])}, "outbound": {"sendThrough": str(addresses[1])}},
+            "applied": False}
+
+
+def interface_binding_targets(base, ex):
+    """Only the standard single-node layout is supported in this experiment."""
+    if base.get("routing", {}).get("balancers") or ex.get("outbounds") or real_exit_conf():
+        die("Dual Interface пока поддерживает только простой сервер без выходов")
+    ib = inbound_in(base)
+    out = base.get("outbounds", [])
+    direct = [o for o in out if o.get("tag") == "direct" and o.get("protocol") == "freedom"]
+    if len(base.get("inbounds", [])) != 1 or ib.get("protocol") != "vless" or len(direct) != 1 or any(o is not direct[0] and o.get("protocol") != "blackhole" for o in out):
+        die("неподдерживаемая конфигурация Xray")
+    return ib, direct[0]
+
+
+def interface_binding_change(incoming=None, outgoing=None, trial=None):
+    """Experimental binding only; never edits Linux interfaces, firewall or routes."""
+    base, ex = load(BASE), load(EXITS, {"outbounds": []})
+    ib, direct = interface_binding_targets(base, ex)
+    marker = BASE + ".dual-interface"
+    if incoming is None:
+        if not os.path.isfile(marker):
+            die("нет сохранённой привязки Dual Interface")
+        previous = load(marker)
+        if not isinstance(previous, dict) or not previous.get("incoming") or not previous.get("outgoing"):
+            die("повреждён файл привязки Dual Interface")
+        if "listen" not in ib and "sendThrough" not in direct:
+            die("привязка уже отсутствует; проверьте конфигурацию и удалите служебный файл вручную")
+        if (ib.get("listen"), direct.get("sendThrough")) != (previous.get("incoming"), previous.get("outgoing")):
+            die("конфигурация изменилась вне Dual Interface; автоматическая отмена небезопасна")
+        ib.pop("listen")
+        direct.pop("sendThrough")
+        apply(base, ex)
+        os.remove(marker)
+        return
+    if os.path.exists(marker) or "listen" in ib or "sendThrough" in direct:
+        die("уже есть привязка; изменение существующих адресов не поддерживается")
+    plan = interface_plan(incoming, outgoing)
+    if plan["route_status"] != "match" or any(plan[k]["state"] != "UP" for k in ("incoming", "outgoing")):
+        die("маршруты или состояние интерфейсов не подтверждены")
+    incoming, outgoing = plan["incoming"]["address"], plan["outgoing"]["address"]
+    ib["listen"], direct["sendThrough"] = incoming, outgoing
+    saved = {"incoming": incoming, "outgoing": outgoing}
+    if trial is not None:
+        saved["trial"] = trial
+    save(marker, saved)
+    try:
+        apply(base, ex)
+    except (Exception, SystemExit):
+        # Remove the marker only if the previous fields really were restored.
+        try:
+            current_ib, current_direct = interface_binding_targets(load(BASE), load(EXITS, {"outbounds": []}))
+            if "listen" not in current_ib and "sendThrough" not in current_direct:
+                os.remove(marker)
+        except (Exception, SystemExit):
+            pass
+        raise
+
+
+def arm_interface_trial(token):
+    """Use the installed tool, not the desktop's temporary SSH bundle."""
+    if NO_RESTART or CONF_DIR != "/usr/local/etc/xray/conf.d" or XRAY != "/usr/local/bin/xray" or USERS_META != "/usr/local/etc/xray/exitctl-users.json" or EXIT_CONF != "/usr/local/etc/xray/config.json" or INSTALLED_TOOL != "/usr/local/bin/exitctl":
+        die("пробная настройка требует стандартного окружения сервера")
+    if not os.path.isabs(INSTALLED_TOOL) or not file_sha256(INSTALLED_TOOL) or file_sha256(INSTALLED_TOOL) != file_sha256(__file__):
+        die("обновите установленный exitctl перед пробной настройкой")
+    # A timer is independent of the SSH session. It is intentionally not persistent across reboot.
+    result = subprocess.run(["systemd-run", "--quiet", "--on-active=120s", "--timer-property=AccuracySec=1s",
+                             "--unit=pereprava-interface-" + token, "/usr/bin/python3", INSTALLED_TOOL,
+                             "interface-expire", token], capture_output=True, text=True, timeout=15)
+    if result.returncode != 0:
+        die("не удалось запланировать отмену; конфигурация не изменена")
+
+
+def interface_trial(incoming, outgoing):
+    marker = BASE + ".dual-interface"
+    if os.path.exists(marker):
+        die("уже существует привязка Dual Interface")
+    token = uuid.uuid4().hex
+    trial = {"token": token, "deadline": int(time.time()) + 120}
+    arm_interface_trial(token)
+    with contextlib.redirect_stdout(sys.stderr):
+        interface_binding_change(incoming, outgoing, trial=trial)
+    print(json.dumps(trial, ensure_ascii=False))
+
+
+def interface_trial_finish(token, confirm=False):
+    marker = BASE + ".dual-interface"
+    if not os.path.exists(marker):
+        if confirm:
+            die("нет ожидающей пробной настройки")
+        return
+    saved = load(marker)
+    trial = saved.get("trial") if isinstance(saved, dict) else None
+    if not isinstance(trial, dict) or trial.get("token") != token:
+        if confirm:
+            die("неверный идентификатор пробной настройки")
+        return
+    base, ex = load(BASE), load(EXITS, {"outbounds": []})
+    ib, direct = interface_binding_targets(base, ex)
+    if confirm:
+        if time.time() >= trial["deadline"] or interface_binding_status(base)["state"] != "pending":
+            die("пробная настройка просрочена или не согласована")
+        if not NO_RESTART and run_text("systemctl", "is-active", "xray") != "active":
+            die("Xray не работает; подтверждение запрещено")
+        saved.pop("trial")
+        save(marker, saved)
+    elif "listen" not in ib and "sendThrough" not in direct:
+        # Interrupted before the config write or after a previous rollback.
+        restart_xray()
+        os.remove(marker)
+    else:
+        interface_binding_change()
+
+
+def interface_binding_status(base):
+    """Report stored binding, not live connectivity or process state."""
+    ib = inbound_in(base)
+    direct = next((o for o in base.get("outbounds", []) if o.get("tag") == "direct"), {})
+    incoming, outgoing = ib.get("listen"), direct.get("sendThrough")
+    marker = BASE + ".dual-interface"
+    report = {"incoming": incoming, "outgoing": outgoing, "state": "unconfigured"}
+    if not os.path.exists(marker):
+        if incoming is not None or outgoing is not None:
+            report["state"] = "external"
+        return report
+    try:
+        expected = load(marker)
+        if not isinstance(expected, dict) or not expected.get("incoming") or not expected.get("outgoing"):
+            raise ValueError("invalid binding marker")
+        report["state"] = "configured" if (incoming, outgoing) == (expected["incoming"], expected["outgoing"]) else "conflict"
+        if report["state"] == "configured" and isinstance(expected.get("trial"), dict):
+            report["state"] = "pending"
+            report["deadline"] = expected["trial"].get("deadline")
+            report["token"] = expected["trial"].get("token")
+    except (OSError, ValueError, SystemExit):
+        report["state"] = "conflict"
+    return report
+
+
+def recover_expired_interface_trial():
+    marker = BASE + ".dual-interface"
+    if not os.path.isfile(marker):
+        return
+    try:
+        data = load(marker)
+        trial = data.get("trial") if isinstance(data, dict) else None
+        if isinstance(trial, dict) and isinstance(trial.get("deadline"), int) and time.time() >= trial["deadline"]:
+            token = trial.get("token")
+            if isinstance(token, str) and re.fullmatch(r"[0-9a-f]{32}", token):
+                interface_trial_finish(token)
+    except (Exception, SystemExit) as err:
+        print("Не удалось восстановить просроченную пробную привязку:", err, file=sys.stderr)
 
 
 def status_report():
@@ -1845,6 +2147,7 @@ def status_report():
         "disk": {"total": disk.total, "free": disk.free},
         "public_ip": detect_server_ip(),
         "egress": egress,
+        "network": network_inventory(),
         "capabilities": capabilities(egress),
         "xray": {
             "active": run_text("systemctl", "is-active", "xray") == "active",
@@ -1867,6 +2170,7 @@ def status_report():
         # Выход, открытый для клиентов: простой режим, где один из пользователей — мост.
         rep["bridge_user"] = any(client_name(c) == BRIDGE_USER for c in ib["settings"]["clients"])
         rep["exits"] = len(exits_list(ex))
+        rep["interface_binding"] = interface_binding_status(base)
     elif foreign_xray():
         # Чужой Xray: не показываем его как наш выход и не даём ставить поверх.
         rep["foreign_xray"] = True
@@ -2086,7 +2390,7 @@ def closed_config(exit_conf):
     if not os.path.exists(path):
         return False
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             old = json.load(f)
         ib, cur = old["inbounds"][0], exit_conf["inbounds"][0]
         bridge = next(c for c in ib["settings"]["clients"] if client_name(c) == BRIDGE_USER)
@@ -2175,8 +2479,9 @@ def exit_sni_outbound(name, raw_domain, as_json=False):
     if o is None:
         die(f"выход «{name}» не найден (смотрите exitctl list)")
     ss = o.get("streamSettings", {})
-    rs = ss.get("realitySettings") or ss.get("tlsSettings")
-    if not rs:
+    security = ss.get("security")
+    rs = ss.get("realitySettings" if security == "reality" else "tlsSettings") if security in ("reality", "tls") else None
+    if not isinstance(rs, dict) or not rs:
         die(f"у выхода «{nm}» нет realitySettings/tlsSettings: SNI не меняется")
     old_sni = rs.get("serverName", "")
     if old_sni == domain:
@@ -2197,9 +2502,38 @@ def exit_sni_outbound(name, raw_domain, as_json=False):
         print(f"SNI выхода «{nm}»: {old_sni} → {domain}.")
 
 
+def exit_current_link(host):
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        die("неверный адрес выхода")
+    if not is_ours() or not real_exit_conf():
+        die("не найден настроенный выход Переправы")
+    if os.path.exists(BASE):
+        base = load(BASE)
+        ib = inbound_in(base)
+        clients = [c for c in ib.get("settings", {}).get("clients", []) if client_name(c) == BRIDGE_USER]
+    else:
+        ib = load(EXIT_CONF)["inbounds"][0]
+        clients = ib.get("settings", {}).get("clients", [])
+        # The closed exit has exactly one bridge credential in our installer.
+        base = {"inbounds": [{**ib, "tag": "in"}]}
+    if len(clients) != 1 or ib.get("protocol") != "vless":
+        die("не удалось однозначно определить пользователя моста")
+    rs = ib.get("streamSettings", {}).get("realitySettings") or {}
+    if not current_sni(rs) or not rs.get("privateKey") or not rs.get("shortIds"):
+        die("неполная конфигурация Reality выхода")
+    pub = public_key(base)
+    if not pub:
+        die("не удалось получить публичный ключ Reality")
+    return client_link(base, clients[0], host, pub)
+
+
 def cmd_exit(a):
     as_json = "--json" in a
     a = [x for x in a if x != "--json"]
+    if len(a) == 3 and a[:2] == ["link", "--host"]:
+        link = exit_current_link(a[2])
+        print(json.dumps({"link": link}, ensure_ascii=False) if as_json else link)
+        return
     if len(a) == 3 and a[0] == "sni":
         exit_sni_outbound(a[1], a[2], as_json)
         return
@@ -2386,7 +2720,7 @@ def cmd_migrate(a):
     if any(o not in ("--keys", "--json") for o in opts):
         die("неизвестный параметр: " + " ".join(o for o in opts if o not in ("--keys", "--json")))
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
         die(f"не удалось прочитать файл переноса: {e}")
@@ -2408,7 +2742,7 @@ def cmd_migrate(a):
 
 
 # Команды, которые меняют конфиг или файл ограничений: выполняются по одной (cron и приложение).
-LOCKED = {"add", "remove", "use", "auto", "direct", "user", "migrate", "exit"}
+LOCKED = {"add", "remove", "rm", "del", "use", "auto", "direct", "builtin", "user", "migrate", "exit", "interface-apply", "interface-reset", "interface-trial", "interface-confirm", "interface-expire"}
 
 
 def main(a):
@@ -2446,6 +2780,20 @@ def dispatch(a):
         cmd_user(a[1:])
     elif c == "status":
         cmd_status(a[1:])
+    elif c == "interface-plan" and len(a) == 4 and a[3] == "--json":
+        print(json.dumps(interface_plan(a[1], a[2]), ensure_ascii=False))
+    elif c == "interface-status" and a[1:] == ["--json"]:
+        print(json.dumps(interface_binding_status(load(BASE)), ensure_ascii=False))
+    elif c == "interface-apply" and len(a) == 4 and a[3] == "--confirm":
+        interface_binding_change(a[1], a[2])
+    elif c == "interface-reset" and a[1:] == ["--confirm"]:
+        interface_binding_change()
+    elif c == "interface-trial" and len(a) == 4 and a[3] == "--confirm":
+        interface_trial(a[1], a[2])
+    elif c == "interface-confirm" and len(a) == 3 and a[2] == "--confirm" and re.fullmatch(r"[0-9a-f]{32}", a[1]):
+        interface_trial_finish(a[1], confirm=True)
+    elif c == "interface-expire" and len(a) == 2 and re.fullmatch(r"[0-9a-f]{32}", a[1]):
+        interface_trial_finish(a[1])
     elif c == "exit":
         cmd_exit(a[1:])
     elif c == "health":

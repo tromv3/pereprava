@@ -20,6 +20,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/net/idna"
 
 	"vless-bridge/internal/backup"
 	"vless-bridge/internal/bundle"
@@ -39,6 +40,7 @@ type ServerView struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Host        string `json:"host"`
+	ClientHost  string `json:"clientHost"`
 	Port        int    `json:"port"`
 	User        string `json:"user"`
 	AuthType    string `json:"authType"`
@@ -53,6 +55,7 @@ type ServerInput struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Host         string `json:"host"`
+	ClientHost   string `json:"clientHost"`
 	Port         int    `json:"port"`
 	User         string `json:"user"`
 	AuthType     string `json:"authType"`
@@ -100,8 +103,11 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.client.opMu.Lock()
+	a.client.generation++
 	a.client.runner.Stop()
 	a.restoreProxyAfterCrash()
+	a.client.opMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, c := range a.conns {
@@ -112,7 +118,7 @@ func (a *App) shutdown(ctx context.Context) {
 }
 
 func view(s store.Server) ServerView {
-	return ServerView{ID: s.ID, Name: s.Name, Host: s.Host, Port: s.Port, User: s.User,
+	return ServerView{ID: s.ID, Name: s.Name, Host: s.Host, ClientHost: s.ClientHost, Port: s.Port, User: s.User,
 		AuthType: s.AuthType, KeyPath: s.KeyPath, Fingerprint: s.Fingerprint,
 		HasPassword: s.Password != "", HasSudo: s.SudoPassword != ""}
 }
@@ -133,6 +139,10 @@ func (a *App) ListServers() ([]ServerView, error) {
 // SaveServer добавляет или изменяет сервер.
 func (a *App) SaveServer(in ServerInput) (ServerView, error) {
 	in.Host, in.User = strings.TrimSpace(in.Host), strings.TrimSpace(in.User)
+	in.ClientHost = strings.TrimSpace(in.ClientHost)
+	if in.ClientHost != "" && !validClientHost(in.ClientHost) {
+		return ServerView{}, errors.New("адрес для клиентских ссылок: укажите IPv4 или домен без порта и схемы")
+	}
 	if in.Host == "" || in.User == "" {
 		return ServerView{}, errors.New("укажите адрес и пользователя")
 	}
@@ -163,6 +173,7 @@ func (a *App) SaveServer(in ServerInput) (ServerView, error) {
 		return ServerView{}, errors.New("укажите пароль")
 	}
 	srv.Name, srv.Host, srv.Port, srv.User = in.Name, in.Host, in.Port, in.User
+	srv.ClientHost = in.ClientHost
 	srv.AuthType, srv.KeyPath = in.AuthType, strings.TrimSpace(in.KeyPath)
 	if srv.Name == "" {
 		srv.Name = in.Host
@@ -391,6 +402,57 @@ func (a *App) Status(id string) (any, error) {
 		}
 	}
 	return st, nil
+}
+
+// Health возвращает проблемы сервера (exitctl health): интерфейс проверяет все серверы по таймеру.
+func (a *App) InterfacePlan(id, incoming, outgoing string) (any, error) {
+	if err := validateInterfaceAddresses(incoming, outgoing); err != nil {
+		return nil, err
+	}
+	return a.tool(id, false, "interface-plan", incoming, outgoing, "--json")
+}
+
+func validateInterfaceAddresses(incoming, outgoing string) error {
+	for _, value := range []string{incoming, outgoing} {
+		if ip := net.ParseIP(value); ip == nil || ip.To4() == nil || strings.Contains(value, ":") {
+			return errors.New("укажите IPv4-адреса интерфейсов")
+		}
+	}
+	if incoming == outgoing {
+		return errors.New("выберите разные интерфейсы")
+	}
+	return nil
+}
+
+func (a *App) InterfaceState(id string) (any, error) {
+	return a.tool(id, false, "interface-status", "--json")
+}
+
+func (a *App) InterfaceTrial(id, incoming, outgoing string) error {
+	if err := validateInterfaceAddresses(incoming, outgoing); err != nil {
+		return err
+	}
+	c, err := a.connect(id)
+	if err != nil {
+		return err
+	}
+	cmd := "PYTHONUTF8=1 python3 " + remote.Quote(c.dir+"/exitctl") + " interface-trial " + remote.Quote(incoming) + " " + remote.Quote(outgoing) + " --confirm"
+	return a.runDetachedCmd(id, c, cmd, "пробная настройка не подтверждена")
+}
+
+func (a *App) InterfaceConfirm(id, token string) error {
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(token) {
+		return errors.New("неверный идентификатор пробной настройки")
+	}
+	return a.plainTool(id, "interface-confirm", token, "--confirm")
+}
+
+func (a *App) InterfaceReset(id string) error {
+	c, err := a.connect(id)
+	if err != nil {
+		return err
+	}
+	return a.runDetachedCmd(id, c, "PYTHONUTF8=1 python3 "+remote.Quote(c.dir+"/exitctl")+" interface-reset --confirm", "не удалось отменить привязку")
 }
 
 // Health возвращает проблемы сервера (exitctl health): интерфейс проверяет все серверы по таймеру.
@@ -789,7 +851,10 @@ func (a *App) CheckSNI(id, domain string) (any, error) {
 // компьютер ходит на сервер через этот же Xray, SSH-сессия рвётся в момент перезапуска —
 // задание при этом дорабатывает, приложение переподключается и дочитывает журнал и код выхода.
 func (a *App) SetSNI(id, domain string, keepOld bool) (any, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
+	domain, asciiErr := idna.Lookup.ToASCII(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(domain)), "."))
+	if asciiErr != nil {
+		return nil, errors.New("это не похоже на домен")
+	}
 	if !reDomain.MatchString(domain) || strings.ContainsAny(domain, ":/") {
 		return nil, errors.New("это не похоже на домен")
 	}
@@ -813,7 +878,35 @@ func (a *App) SetSNI(id, domain string, keepOld bool) (any, error) {
 	if err := a.runDetachedCmd(id, c, cmd, "не удалось сменить SNI"); err != nil {
 		return nil, err
 	}
-	return map[string]any{"changed": true, "domain": domain, "keepOld": keepOld}, nil
+	st, err := a.tool(id, false, "status", "--json")
+	if err != nil {
+		return nil, fmt.Errorf("команда завершилась, но не удалось проверить SNI: %w", err)
+	}
+	if !verifySNIStatus(st, domain, keepOld) {
+		return nil, errors.New("команда завершилась, но состояние Xray или SNI не соответствует ожидаемому")
+	}
+	return map[string]any{"verified": true, "domain": domain, "keepOld": keepOld}, nil
+}
+
+func verifySNIStatus(data any, domain string, keepOld bool) bool {
+	st, ok := data.(map[string]any)
+	if !ok || st["sni"] != domain {
+		return false
+	}
+	xray, ok := st["xray"].(map[string]any)
+	if !ok || xray["active"] != true {
+		return false
+	}
+	names, ok := st["server_names"].([]any)
+	if !ok || (!keepOld && len(names) != 1) {
+		return false
+	}
+	for _, name := range names {
+		if name == domain {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateExitSNI меняет serverName (sni) у выхода на мосту — например, после смены SNI на выходе.
@@ -821,13 +914,23 @@ func (a *App) SetSNI(id, domain string, keepOld bool) (any, error) {
 // Отсоединённо: обновление обычно применяется на лету через API, но при его отказе
 // Xray перезапускается, и SSH через этот же сервер оборвался бы.
 func (a *App) UpdateExitSNI(bridgeID, exitName, domain string) (any, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
+	domain, asciiErr := idna.Lookup.ToASCII(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(domain)), "."))
+	if asciiErr != nil {
+		return nil, errors.New("это не похоже на домен")
+	}
 	if !reDomain.MatchString(domain) || strings.ContainsAny(domain, ":/") {
 		return nil, errors.New("это не похоже на домен")
 	}
 	exitName = strings.TrimSpace(exitName)
 	if exitName == "" || !reUser.MatchString(exitName) {
 		return nil, errors.New("в имени выхода допустимы латинские буквы, цифры, пробел, - и _")
+	}
+	exitName = strings.Trim(strings.Join(strings.Fields(strings.ToLower(exitName)), "-"), "-")
+	if len(exitName) > 32 {
+		exitName = exitName[:32]
+	}
+	if exitName == "" {
+		return nil, errors.New("пустое имя выхода")
 	}
 	if err := a.ensurePython(bridgeID); err != nil {
 		return nil, err
@@ -845,7 +948,31 @@ func (a *App) UpdateExitSNI(bridgeID, exitName, domain string) (any, error) {
 	if err := a.runDetachedCmd(bridgeID, c, cmd, fmt.Sprintf("не удалось обновить serverName у выхода «%s»", exitName)); err != nil {
 		return nil, err
 	}
-	return map[string]any{"changed": true, "name": exitName, "domain": domain}, nil
+	st, err := a.ListExits(bridgeID)
+	if err != nil {
+		return nil, fmt.Errorf("команда завершилась, но не удалось проверить выход: %w", err)
+	}
+	if !verifyExitSNI(st, exitName, domain) {
+		return nil, errors.New("команда завершилась, но сохранённый SNI выхода не соответствует ожидаемому")
+	}
+	return map[string]any{"verified": true, "name": exitName, "domain": domain}, nil
+}
+
+func verifyExitSNI(data any, name, domain string) bool {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return false
+	}
+	rows, ok := m["exits"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range rows {
+		if row, ok := item.(map[string]any); ok && row["name"] == name && row["sni"] == domain {
+			return true
+		}
+	}
+	return false
 }
 
 // setupCommand собирает команду установки для роли.
@@ -1035,9 +1162,10 @@ func (a *App) runDetachedCmd(id string, c *conn, command, failMsg string) error 
 	if r.Code != 0 {
 		return fmt.Errorf("%s: не удалось запустить задание: %s", failMsg, strings.TrimSpace(r.Stderr+" "+r.Stdout))
 	}
-	poll := "systemctl is-active --quiet " + unit + " && echo run || echo stop; cat " + remote.Quote(job+".rc") +
+	poll := "case $(systemctl show -p ActiveState --value " + unit + ") in active|activating|reloading|deactivating) echo run;; *) echo stop;; esac; cat " + remote.Quote(job+".rc") +
 		" 2>/dev/null; echo; echo " + pollMark + "; cat " + remote.Quote(job+".log") + " 2>/dev/null"
 	shown := 0
+	stoppedPolls := 0
 	deadline := time.Now().Add(15 * time.Minute)
 	for {
 		if time.Now().After(deadline) {
@@ -1057,7 +1185,12 @@ func (a *App) runDetachedCmd(id string, c *conn, command, failMsg string) error 
 		for ; shown < len(st.lines); shown++ {
 			a.emit(st.lines[shown])
 		}
-		if st.done || !st.running {
+		if st.running || st.done {
+			stoppedPolls = 0
+		} else {
+			stoppedPolls++
+		}
+		if st.done || stoppedPolls >= 3 {
 			_, _ = c.client.Run(a.ctx, "rm -f "+remote.Quote(job+".sh")+" "+remote.Quote(job+".rc")+" "+remote.Quote(job+".log"), true, nil)
 			if !st.done {
 				return fmt.Errorf("%s: задание на сервере прервалось без кода выхода", failMsg)
@@ -1279,19 +1412,51 @@ func (a *App) AutoExit(id string) error { return a.plainTool(id, "auto") }
 
 // ExitLink возвращает ссылку настроенного выхода для добавления на мост.
 func (a *App) ExitLink(id string) (string, error) {
-	c, err := a.connect(id)
+	srv, err := a.store.Get(id)
 	if err != nil {
 		return "", err
 	}
-	r, err := c.client.Run(a.ctx, "sed -n 's/^LINK=//p' /root/exit-info.txt", true, nil)
+	data, err := a.tool(id, false, "exit", "link", "--host", clientHost(srv), "--json")
 	if err != nil {
 		return "", err
 	}
-	link := strings.TrimSpace(r.Stdout)
-	if r.Code != 0 || link == "" {
-		return "", errors.New("на сервере нет ссылки выхода: он настроен этим приложением?")
+	row, ok := data.(map[string]any)
+	if !ok {
+		return "", errors.New("не удалось прочитать актуальную ссылку выхода")
+	}
+	link, ok := row["link"].(string)
+	if !ok || !strings.HasPrefix(link, "vless://") {
+		return "", errors.New("не удалось прочитать актуальную ссылку выхода")
 	}
 	return link, nil
+}
+
+func validClientHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.To4() != nil && !strings.Contains(host, ":") && !ip.IsUnspecified() && !ip.IsMulticast()
+	}
+	if len(host) > 253 || !strings.Contains(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	last := host[strings.LastIndex(host, ".")+1:]
+	return strings.IndexFunc(last, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' }) >= 0
+}
+
+func clientHost(srv store.Server) string {
+	if srv.ClientHost != "" {
+		return srv.ClientHost
+	}
+	return srv.Host
 }
 
 // ListUsers возвращает пользователей со ссылками и трафиком.
@@ -1300,7 +1465,7 @@ func (a *App) ListUsers(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.tool(id, false, "user", "list", "--json", "--host", srv.Host)
+	return a.tool(id, false, "user", "list", "--json", "--host", clientHost(srv))
 }
 
 // AddUser добавляет пользователя. Xray при этом перезапускается.
@@ -1313,7 +1478,7 @@ func (a *App) AddUser(id, name string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.tool(id, false, "user", "add", name, "--json", "--host", srv.Host)
+	return a.tool(id, false, "user", "add", name, "--json", "--host", clientHost(srv))
 }
 
 // RemoveUser удаляет пользователя. Xray при этом перезапускается.
@@ -1375,7 +1540,7 @@ func (a *App) userTool(id string, args ...string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.tool(id, false, append(args, "--host", srv.Host)...)
+	return a.tool(id, false, append(args, "--host", clientHost(srv))...)
 }
 
 // QRCode рисует ссылку как PNG в data-URL. Работает локально, ссылка никуда не отправляется.

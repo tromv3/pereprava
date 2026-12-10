@@ -34,6 +34,15 @@ export function CheckExits(arg1) {
   return window['go']['main']['App']['CheckExits'](arg1);
 }
 
+export function InterfacePlan(arg1, arg2, arg3) {
+  return window['go']['main']['App']['InterfacePlan'](arg1, arg2, arg3);
+}
+
+export function InterfaceState(arg1) { return window['go']['main']['App']['InterfaceState'](arg1); }
+export function InterfaceTrial(arg1, arg2, arg3) { return window['go']['main']['App']['InterfaceTrial'](arg1, arg2, arg3); }
+export function InterfaceConfirm(arg1, arg2) { return window['go']['main']['App']['InterfaceConfirm'](arg1, arg2); }
+export function InterfaceReset(arg1) { return window['go']['main']['App']['InterfaceReset'](arg1); }
+
 export function CheckReach(arg1, arg2) {
   return window['go']['main']['App']['CheckReach'](arg1, arg2);
 }
@@ -216,6 +225,10 @@ export function UpdateXray(arg1) {
 
 export function UpdateXrayFromFile(arg1, arg2) {
   return window['go']['main']['App']['UpdateXrayFromFile'](arg1, arg2);
+}
+
+export function ClientProcesses() {
+  return window['go']['main']['App']['ClientProcesses']();
 }
 
 export function UseExit(arg1, arg2) {

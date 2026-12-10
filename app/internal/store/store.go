@@ -17,6 +17,7 @@ type Server struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Host         string `json:"host"`
+	ClientHost   string `json:"clientHost,omitempty"`
 	Port         int    `json:"port"`
 	User         string `json:"user"`
 	AuthType     string `json:"authType"`

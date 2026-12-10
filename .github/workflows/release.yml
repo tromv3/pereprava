@@ -35,6 +35,8 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: app/go.mod
@@ -69,6 +71,8 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: app/go.mod
@@ -102,6 +106,8 @@ jobs:
     needs: [windows, linux]
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/download-artifact@v5
         with:
           pattern: release-*

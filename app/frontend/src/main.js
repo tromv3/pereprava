@@ -1,10 +1,10 @@
 import './style.css';
 import {
   AddDirect, AddExit, AddUser, AllowBridgeOnExit, BackupServer, ChooseBackupOpen, ChooseBackupSave, AutoExit, ChangeBuiltin, CheckExits, CheckReach, CheckSNI, DeleteServer, ExitLink, Health, Install, ListBuiltin, ListExits,
-  ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI,
+  ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
   LatestXray, UpdateGeodata, UpdateTool, UpdateXray, UseExit,
-  ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState,
+  ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState, ClientProcesses,
   ChooseGeoFiles, ChooseXrayFile, ImportXray, UpdateGeodataFromFiles, UpdateXrayFromFile,
 } from '../wailsjs/go/main/App';
 import { ClipboardSetText, EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime';
@@ -51,7 +51,7 @@ function confirmDialog(title, text, okLabel = 'Продолжить', extra = nu
 const msg = (e) => String(e && e.message ? e.message : e);
 
 // Диалог смены SNI: автопоиск в подсети сервера или ручной ввод.
-// Возвращает { domain, keepOld } или null (отмена). keepOld — прежний SNI остаётся рабочим.
+// Возвращает { domain, keepOld } или null. keepOld сохраняет разрешённые имена, не гарантирует связь.
 function changeSniDialog(server, st) {
   return modal((close) => {
     const role = st.mode === 'exit' ? 'exit' : st.mode === 'simple' ? '' : 'bridge';
@@ -65,6 +65,7 @@ function changeSniDialog(server, st) {
     const err = h('p', { class: 'fail', style: 'min-height:1.2em;margin:6px 0 0' });
     let scanned = null; // домен, выбранный сканом
     const renderCandidates = (rep) => {
+      scanned = null;
       const candidates = rep.candidates || [];
       if (!candidates.length) {
         results.replaceChildren(h('div', { class: 'error' },
@@ -92,6 +93,7 @@ function changeSniDialog(server, st) {
         'Сканировать');
       if (!ok) return;
       err.textContent = '';
+      scanned = null;
       results.replaceChildren(h('p', { class: 'hint' }, 'Сканирую подсеть сервера...'));
       scanBtn.disabled = true;
       try {
@@ -117,9 +119,9 @@ function changeSniDialog(server, st) {
       h('h3', {}, 'Сменить SNI'),
       h('p', {}, `Сейчас: ${sniText(st)}. Укажите домен, под который будет маскироваться соединение.`),
       scanBtn, scanHint, results, manual,
-      h('label', { style: 'cursor:pointer;display:block;margin-top:10px' }, keepOld, 'Плавная смена: оставить прежний SNI рабочим'),
+      h('label', { style: 'cursor:pointer;display:block;margin-top:10px' }, keepOld, 'Сохранить прежние SNI в разрешённом списке'),
       h('p', { class: 'hint' },
-        'Пока прежний SNI рабочий, старые ссылки продолжают работать; снять его можно потом, вызвав смену на тот же домен с этой галкой снятой. '
+        'Старые имена останутся разрешёнными, но связь по старым ссылкам нужно проверить отдельно. Удалить их можно позже, выбрав текущий домен без галки. '
         + 'Домен проверится перед применением (TLS 1.3, h2, сертификат, HTTP): если не подходит, ничего не изменится. '
         + 'UUID и ключи Reality останутся прежними. Если галку снять — старые ссылки перестанут работать сразу.'),
       err,
@@ -136,20 +138,25 @@ function bridgeUpdateDialog(servers, domain) {
     const sel = h('select', {}, servers.map((s) => h('option', { value: s.id }, `${s.name} (${s.host})`)));
     const exitSel = h('select', { disabled: true }, h('option', {}, 'загрузка...'));
     const err = h('p', { class: 'fail', style: 'min-height:1.2em;margin:6px 0 0' });
+    let requestID = 0;
     const loadExits = async () => {
+      const id = ++requestID;
+      const bridgeID = sel.value;
       exitSel.disabled = true;
       exitSel.replaceChildren(h('option', {}, 'загрузка...'));
       err.textContent = '';
       try {
-        const rep = await ListExits(sel.value);
+        const rep = await ListExits(bridgeID);
+        if (id !== requestID) return;
         const rows = (rep && rep.exits) || [];
         if (!rows.length) {
           exitSel.replaceChildren(h('option', { value: '' }, 'на этом сервере нет выходов'));
           return;
         }
-        exitSel.replaceChildren(...rows.map((r) => h('option', { value: r.name }, `${r.name} — ${r.address}:${r.port}`)));
+        exitSel.replaceChildren(...rows.map((r) => h('option', { value: r.name }, `${r.name} — ${r.address}:${r.port}${r.sni ? ` · SNI: ${r.sni}` : ''}`)));
         exitSel.disabled = false;
       } catch (e) {
+        if (id !== requestID) return;
         exitSel.replaceChildren(h('option', { value: '' }, 'не удалось узнать выходы'));
         err.textContent = msg(e);
       }
@@ -183,7 +190,7 @@ async function offerBridgeUpdate(exitServer, domain) {
   if (!pick) return;
   try {
     await UpdateExitSNI(pick.bridgeID, pick.name, domain);
-    await confirmDialog('Готово', `Выход «${pick.name}» на мосту обновлён: serverName теперь ${domain}. Мост переподключится к выходу сам.`, 'Понятно');
+    await confirmDialog('Настройки проверены', `Выход «${pick.name}» на мосту обновлён: serverName теперь ${domain}. Проверьте доступность выхода и клиентское подключение.`, 'Понятно');
   } catch (e) {
     await confirmDialog('Не удалось обновить мост', `${msg(e)}\n\nОбновите вручную в консоли моста: exitctl exit sni ${pick.name} ${domain}`, 'Понятно');
   }
@@ -355,6 +362,7 @@ function openForm(server) {
   const f = {
     name: h('input', { value: server?.name || '' }),
     host: h('input', { value: server?.host || '' }),
+    clientHost: h('input', { value: server?.clientHost || '', placeholder: 'По умолчанию — адрес SSH' }),
     port: h('input', { type: 'number', min: 1, max: 65535, value: server?.port || 22 }),
     user: h('input', { value: server?.user || 'root' }),
     auth: h('select', {},
@@ -384,6 +392,7 @@ function openForm(server) {
     try {
       const saved = await SaveServer({
         id: server?.id || '', name: f.name.value.trim(), host: f.host.value, port: Number(f.port.value),
+        clientHost: f.clientHost.value.trim(),
         user: f.user.value, authType: f.auth.value, keyPath: f.keyPath.value, password: f.password.value,
         passphrase: f.passphrase.value, sudoPassword: f.sudo.value,
       });
@@ -400,8 +409,10 @@ function openForm(server) {
     h('div', { class: 'panel form' }, errorBox,
       h('label', { class: 'field' }, h('span', {}, 'Название'), f.name),
       h('div', { class: 'grid2' },
-        h('label', { class: 'field' }, h('span', {}, 'Адрес'), f.host),
+        h('label', { class: 'field' }, h('span', {}, 'Адрес SSH'), f.host),
         h('label', { class: 'field' }, h('span', {}, 'Порт SSH'), f.port)),
+      h('label', { class: 'field' }, h('span', {}, 'Адрес для клиентских ссылок (необязательно)'), f.clientHost,
+        h('p', {class: 'hint'}, 'IPv4 или домен, доступный клиентам. Используется для ссылок пользователей, не меняет SSH или сетевую конфигурацию сервера.')),
       h('label', { class: 'field' }, h('span', {}, 'Пользователь'), f.user),
       h('label', { class: 'field' }, h('span', {}, 'Способ входа'), f.auth),
       pwBox, keyBox,
@@ -495,13 +506,109 @@ function egressWarning(st) {
     `У этого сервера ограничен исходящий трафик: нет связи с ${blocked.join(', ')}. ${tail}`);
 }
 
+function interfacePlanPanel(server, network, allowTrial, refreshBinding) {
+  const addresses = (network.interfaces || []).flatMap(i => (i.addresses || []).filter(a => a.family === 'inet' && a.scope === 'global').map(a => ({name: i.name, address: a.address})));
+  if (new Set(addresses.map(a => a.name)).size < 2) return h('p', {class: 'hint'}, 'Для разделения интерфейсов нужны два интерфейса с IPv4-адресами.');
+  const makeSelect = () => h('select', {}, addresses.map(a => h('option', {value: a.address}, `${a.name} · ${a.address}`)));
+  const incoming = makeSelect(), outgoing = makeSelect();
+  outgoing.value = addresses.find(a => a.name !== addresses[0].name).address;
+  const result = h('div'), btn = h('button', {}, 'Проверить выбор');
+  const clear = () => result.replaceChildren();
+  incoming.addEventListener('change', clear); outgoing.addEventListener('change', clear);
+  btn.addEventListener('click', async () => {
+    btn.disabled = incoming.disabled = outgoing.disabled = true;
+    result.replaceChildren(h('p', {class:'hint'}, 'Проверяю актуальные адреса VPS...'));
+    try {
+      const p = await InterfacePlan(server.id, incoming.value, outgoing.value);
+      result.replaceChildren(h('p', {}, `Вход: ${p.incoming.interface} (${p.incoming.address}), выход: ${p.outgoing.interface} (${p.outgoing.address})`),
+        h('p', {class:'hint'}, `Состояние: ${p.incoming.state || '—'} / ${p.outgoing.state || '—'}.`),
+        h('p', {class:'hint'}, p.routes_known ? `Маршрутов IPv4 по умолчанию на выходе: ${p.routes.length}. Это не доказательство доступности или фактического маршрута.` : 'Маршруты недоступны.'),
+        h('p', {class: p.route_status === 'mismatch' ? 'error' : 'notice'}, p.route_status === 'match' ? 'Маршруты для контрольных адресов соответствуют выбранному выходу.' : p.route_status === 'mismatch' ? 'Маршрутизация не соответствует выбранному выходу.' : 'Не удалось подтвердить маршрутизацию.'),
+        ...(p.route_checks || []).map(c => stat(c.destination, `${c.interface || '—'} · ${c.gateway || 'без шлюза'} · ${c.status === 'match' ? 'совпадает' : c.status === 'mismatch' ? 'другой интерфейс' : 'неизвестно'}`)),
+        h('p', {class:'hint'}, 'Проверка таблицы ядра без отправки пакетов. Не проверяет доступность сети, обратный путь и DNS.'),
+        h('pre', {class:'log'}, JSON.stringify(p.preview, null, 2)),
+        h('p', {class:'notice'}, 'Выбор проверен, изменения не применены.'));
+      if (allowTrial && p.route_status === 'match' && p.incoming.state === 'UP' && p.outgoing.state === 'UP') {
+        const applyBtn = h('button', {class:'primary'}, 'Пробное применение (120 с)');
+        applyBtn.addEventListener('click', async () => {
+          if (!await confirmDialog('Экспериментальный Dual Interface', 'Xray будет перезапущен. Если клиентская связь потеряется, не подтверждайте настройку: запланирован откат через 120 секунд. Таймер ещё не испытан на Linux; используйте только тестовый VPS с независимым SSH-доступом.', 'Пробовать')) return;
+          if (state.selected !== server.id || state.view !== 'server') return;
+          applyBtn.disabled = btn.disabled = incoming.disabled = outgoing.disabled = true;
+          let error = null;
+          try { await InterfaceTrial(server.id, p.incoming.address, p.outgoing.address); }
+          catch (e) { error = e; }
+          finally { await refreshBinding(error); }
+        });
+        result.append(applyBtn);
+      }
+    } catch (e) { result.replaceChildren(h('div', {class:'error'}, msg(e))); }
+    finally { btn.disabled = incoming.disabled = outgoing.disabled = false; }
+  });
+  return h('div', {}, h('h4', {}, 'Dual Interface — предварительная проверка'), h('label', {class:'field'}, h('span', {}, 'Вход'), incoming), h('label', {class:'field'}, h('span', {}, 'Выход'), outgoing), btn, result);
+}
+
+function networkPanel(network, server, binding, st) {
+  if (!network) return null;
+  const actions = h('div');
+  const plan = h('div');
+  const compatible = st.mode === 'simple' && !st.bridge_user && !!st.tool_sha256 && st.tool_sha256 === st.bundled_tool_sha256;
+  const refreshBinding = async (error = null) => {
+    try { binding = await InterfaceState(server.id); renderActions(); }
+    catch (e) { actions.append(h('p', {class:'error'}, msg(e))); }
+    if (error) actions.append(h('p', {class:'error'}, msg(error)));
+  };
+  function renderActions() {
+    actions.replaceChildren();
+    if (binding && binding.state !== 'unconfigured') actions.append(h('div', {class: binding.state === 'conflict' ? 'error' : 'notice'},
+      h('b', {}, binding.state === 'configured' ? 'Привязка сохранена в Xray' : binding.state === 'pending' ? 'Пробная привязка — ожидается подтверждение' : binding.state === 'conflict' ? 'Несогласованная привязка — требуется проверка' : 'Внешняя привязка Xray'),
+      binding.state === 'pending' && binding.deadline ? h('p', {class:'hint'}, `Срок подтверждения: ${new Date(binding.deadline * 1000).toLocaleString('ru-RU')}.`) : null,
+      h('p', {}, `Вход: ${binding.incoming || '—'} · выход: ${binding.outgoing || '—'}`),
+      binding.incoming && binding.incoming !== (server.clientHost || server.host) ? h('p', {class:'hint'}, 'Адрес входа отличается от адреса клиентских ссылок. Проверьте соответствие домена или NAT.') : null));
+    if (binding?.state === 'pending') {
+      actions.append(h('p', {class:'notice'}, `Пробная привязка ${binding.incoming} → ${binding.outgoing}. Подтвердите только после проверки нового клиентского подключения.`));
+      const keep = h('button', {class:'primary'}, 'Связь проверена — сохранить');
+      const token = binding.token;
+      keep.addEventListener('click', async () => {
+        if (!await confirmDialog('Сохранить привязку?', 'Подтверждение отключает автоматический откат. Убедитесь, что клиент действительно подключается через выбранный вход и трафик проходит.', 'Сохранить')) return;
+        keep.disabled = true;
+        try { await InterfaceConfirm(server.id, token); await refreshBinding(); }
+        catch (e) { await refreshBinding(e); }
+      });
+      actions.append(keep);
+    }
+    if (binding?.state === 'configured' || binding?.state === 'pending') {
+      const reset = h('button', {class:'danger'}, 'Снять привязку');
+      reset.addEventListener('click', async () => {
+        if (!await confirmDialog('Снять привязку?', 'Xray будет перезапущен. Системные маршруты не меняются.', 'Снять')) return;
+        reset.disabled = true;
+        try { await InterfaceReset(server.id); await refreshBinding(); }
+        catch (e) { await refreshBinding(e); }
+      });
+      actions.append(reset);
+    }
+    if (binding) actions.append(h('button', {onclick:() => refreshBinding()}, 'Обновить состояние привязки'));
+    if (!compatible && binding?.state === 'unconfigured') actions.append(h('p', {class:'hint'}, 'Пробное применение доступно только для простого сервера с актуальным exitctl.'));
+    plan.replaceChildren(interfacePlanPanel(server, network, compatible && binding?.state === 'unconfigured', refreshBinding));
+  }
+  renderActions();
+  return h('div', {class: 'panel'}, h('h3', {}, 'Сетевые интерфейсы VPS'),
+    h('p', {class: 'hint'}, 'Диагностика не меняет маршруты. Пробная привязка Xray — экспериментальная функция.'),
+    ...(network.interfaces || []).map(i => stat(i.name, `${i.state || '—'} · ${(i.addresses || []).map(a => `${a.address}/${a.prefix}`).join(', ') || 'нет адресов'}`)),
+    h('h4', {}, 'Маршруты по умолчанию'),
+    network.default_routes === null ? h('p', {class: 'hint'}, 'Не удалось получить все маршруты.') :
+      (network.default_routes || []).length ? network.default_routes.map(r => stat(`${r.family} · ${r.interface || '—'}`, `${r.gateway || 'без шлюза'} · таблица ${r.table}${r.metric == null ? '' : ` · метрика ${r.metric}`}`)) : h('p', {class: 'hint'}, 'Не найдены'),
+    h('h4', {}, 'Правила маршрутизации'),
+    network.policy_rules == null ? h('p', {class: 'hint'}, 'Правила недоступны.') :
+      network.policy_rules.map(r => stat(`${r.family} · ${r.priority ?? '—'}`, `из ${r.src || 'all'} в ${r.dst || 'all'} · ${r.table ?? r.action ?? '—'}${r.iif ? ` · вход ${r.iif}` : ''}${r.oif ? ` · выход ${r.oif}` : ''}${r.fwmark ? ` · метка ${r.fwmark}` : ''}`)), actions, plan);
+}
+
 function renderServerBody(body, server, st) {
   const panels = !st.installed ? [installPanel(server, st)]
     : st.mode === 'exit' ? [exitInfoPanel(server, st)]
       : st.mode === 'bridge' ? [exitsPanel(server), usersPanel(server, st), directPanel(server), migratePanel(server, st)]
         : [st.bridge_user && exitInfoPanel(server, st), usersPanel(server, st), migratePanel(server, st)].filter(Boolean);
   if (st.installed) panels.push(maintenancePanel(server, st));
-  body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st), ...panels].filter(Boolean));
+  body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st), networkPanel(st.network, server, st.interface_binding, st), ...panels].filter(Boolean));
   // Открытый сервер проверяем заново, если результат старше 5 минут.
   const hs = state.health[server.id];
   if (!hs || Date.now() - hs.at > 5 * 60 * 1000) checkHealth(server.id);
@@ -622,8 +729,8 @@ function maintenancePanel(server, st) {
     if (!picked) return;
     run(sniBtn, () => SetSNI(server.id, picked.domain, picked.keepOld), async () => {
       log.textContent += picked.keepOld
-        ? `SNI изменён: ${st.sni} → ${picked.domain} (прежний оставлен рабочим).\n`
-        : `SNI изменён: ${st.sni} → ${picked.domain}. Прежний SNI больше не принимается.\n`;
+        ? `Проверено: текущий SNI ${picked.domain}; прежние имена сохранены в списке. Проверьте подключение по старым ссылкам.\n`
+        : `Проверено: текущий SNI ${picked.domain}; в списке только это имя.\n`;
       if (st.mode !== 'exit' && !picked.keepOld) {
         log.textContent += 'Выдайте новые ссылки: список пользователей → ссылка/QR.\n';
       }
@@ -1499,6 +1606,7 @@ function renderClient() {
           stat('Режим', CLIENT_MODES[mode][0]),
           stat('SOCKS5', `127.0.0.1:${cs.socksPort}`),
           stat('HTTP', `127.0.0.1:${cs.httpPort}`),
+          cs.tun && stat('DNS через VPN', cs.dnsServers || '1.1.1.1, 8.8.8.8'),
           cs.country && stat('Напрямую', COUNTRIES[cs.country] || cs.country.toUpperCase())),
         h('p', { class: 'hint', style: 'margin:8px 0' }, CLIENT_MODES[mode][1]),
         h('div', { class: 'row' }, offBtn)),
@@ -1544,7 +1652,33 @@ function renderClient() {
   let mode = saved.tun ? 'tun' : (saved.systemProxy === false && saved.link) ? 'local' : 'proxy';
   const modeHint = h('p', { class: 'hint' });
   const adminBox = h('div');
+  const dnsInput = h('input', {value: saved.dnsServers || '', placeholder: '1.1.1.1, 8.8.8.8'});
+  const sitesInput = h('textarea', {rows: 3, placeholder: 'example.org\n192.168.1.0/24'}, saved.directSites || '');
+  const appsInput = h('textarea', {rows: 3, placeholder: 'chrome.exe\ntelegram.exe'}, saved.directApps || '');
+  const appsBox = h('div', {}, h('h4', {}, 'Приложения напрямую (TUN)'), appsInput,
+    h('p', {class: 'hint'}, 'Имена процессов, по одному на строку. Определение процесса зависит от ОС и ядра.'));
+  const picker = h('select', {multiple: true, size: 6, style: 'width:100%'});
+  const pickBox = h('div', {hidden: true});
+  const refreshApps = h('button', {}, 'Выбрать запущенные приложения');
+  const addApps = h('button', {}, 'Добавить выбранные');
+  refreshApps.addEventListener('click', async () => {
+    refreshApps.disabled = true;
+    try { const names = await ClientProcesses(); picker.replaceChildren(...(names || []).map(name => h('option',{value:name},name))); pickBox.hidden = false; }
+    catch(e) { showError(e); } finally { refreshApps.disabled = false; }
+  });
+  addApps.addEventListener('click', () => {
+    const names = new Set(appsInput.value.split(/[,;\r\n]+/).map(s=>s.trim()).filter(Boolean));
+    for (const option of picker.selectedOptions) names.add(option.value);
+    appsInput.value = [...names].join('\n'); pickBox.hidden = true;
+  });
+  pickBox.append(picker, addApps); appsBox.append(refreshApps, pickBox);
+  const exclusionsBox = h('div', {}, h('h4', {}, 'Сайты и IP напрямую'), sitesInput,
+    h('p', {class: 'hint'}, 'Домены (включая поддомены), IP или CIDR. Не вставляйте URL. DNS внутри TUN остаётся через VPN.'), appsBox);
+  const dnsBox = h('div', {}, h('h4', {}, 'DNS через VPN (TUN)'), dnsInput,
+    h('p', {class: 'hint'}, 'IPv4-адреса резолверов через запятую (до 4). Пустое поле — стандартные DNS. Это не гарантирует отсутствие всех DNS-утечек.'));
   const showMode = () => {
+    appsBox.hidden = mode !== 'tun';
+    dnsBox.hidden = mode !== 'tun';
     modeHint.textContent = CLIENT_MODES[mode][1];
     adminBox.replaceChildren();
     if (mode === 'tun' && !cs.tunReady) {
@@ -1594,6 +1728,8 @@ function renderClient() {
       await ClientConnect({
         link, serverId, user, systemProxy: mode === 'proxy', tun: mode === 'tun',
         country: countryOn.checked ? countryField.value.trim().toLowerCase() : '',
+        dnsServers: dnsInput.value.trim(),
+        directSites: sitesInput.value.trim(), directApps: appsInput.value.trim(),
       });
       await openClient();
     } catch (e) {
@@ -1614,6 +1750,8 @@ function renderClient() {
       h('div', { style: 'margin:0 0 12px 22px' }, linkInput),
       h('h4', {}, 'Режим'),
       h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox,
+      dnsBox,
+      exclusionsBox,
       h('label', { style: 'display:block;cursor:pointer;margin-top:12px' }, countryOn,
         'Сайты страны открывать напрямую, мимо сервера: ', countryField, countryList),
       h('p', { class: 'hint' }, 'Нужно для простого сервера или выхода. Мост и так открывает сайты своей страны сам.'),

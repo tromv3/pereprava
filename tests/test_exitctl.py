@@ -54,6 +54,8 @@ def fake_run(cmd, **k):
         r.stdout = mode.get("ufw_out", "Rule added")
     elif cmd[0] == "ss":
         r.stdout = mode.get("ss_tcp" if "-ltnpH" in cmd else "ss_udp", "")
+    elif cmd[:2] == ["ip", "-j"]:
+        r.stdout = json.dumps(mode.get("ip_data", {}).get(tuple(cmd[2:]), []))
     return r
 ex.subprocess.run = fake_run
 # Установка «наша»: файл состояния установщиков есть, ссылок от прошлых версий нет.
@@ -72,6 +74,113 @@ def cli(*a):
 res = []
 def expect(n, ok, extra=""):
     res.append(bool(ok)); print("OK " if ok else "ОШИБКА", n, extra if not ok else "")
+
+mode["ip_data"] = {
+    ("address", "show"): [{"ifname": "eth0", "operstate": "UP", "addr_info": [{"local": "192.0.2.10", "prefixlen": 24, "family": "inet", "scope": "global"}]}, {"ifname": "eth1", "operstate": "UP", "addr_info": []}],
+    ("-4", "route", "show", "table", "all"): [{"dst": "default", "dev": "eth1", "gateway": "192.0.2.1", "table": 100}, {"dst": "192.0.2.0/24", "dev": "eth0"}],
+    ("-6", "route", "show", "table", "all"): [],
+    ("-4", "rule", "show"): [{"priority": 100, "src": "192.0.2.10", "table": 100}],
+}
+network = ex.network_inventory()
+expect("network: two interfaces", len(network["interfaces"]) == 2 and network["interfaces"][0]["addresses"][0]["address"] == "192.0.2.10")
+expect("network: default route with table", network["default_routes"] == [{"family": "IPv4", "interface": "eth1", "gateway": "192.0.2.1", "metric": None, "table": 100}])
+expect("network: policy rule", network["policy_rules"] == [{"family": "IPv4", "priority": 100, "src": "192.0.2.10", "table": 100}])
+mode["ip_data"][("address", "show")][1]["addr_info"] = [{"local": "198.51.100.10", "prefixlen": 24, "family": "inet", "scope": "global"}]
+for target in ("1.1.1.1", "8.8.8.8"):
+    mode["ip_data"][("-4", "route", "get", target, "from", "198.51.100.10")] = [{"dev": "eth1", "gateway": "198.51.100.1"}]
+c, o, e = cli("interface-plan", "192.0.2.10", "198.51.100.10", "--json")
+p = json.loads(o) if c == 0 else {}
+expect("interface plan: valid preview only", c == 0 and p.get("applied") is False and p.get("preview") == {"inbound": {"listen": "192.0.2.10"}, "outbound": {"sendThrough": "198.51.100.10"}}, (o, e))
+expect("interface plan: kernel route matches", p.get("route_status") == "match")
+route_key = ("-4", "route", "get", "1.1.1.1", "from", "198.51.100.10")
+mode["ip_data"][route_key] = [{"dev": "eth0"}]
+expect("interface plan: kernel chooses wrong device", ex.interface_plan("192.0.2.10", "198.51.100.10")["route_status"] == "mismatch")
+mode["ip_data"][route_key] = []
+expect("interface plan: missing route is unknown", ex.interface_plan("192.0.2.10", "198.51.100.10")["route_status"] == "unknown")
+mode["ip_data"][route_key] = [{"dev": "eth1"}]
+mode["ip_data"][("address", "show")][1]["operstate"] = "DOWN"
+expect("interface plan: down interface not confirmed", ex.interface_plan("192.0.2.10", "198.51.100.10")["route_status"] == "unknown")
+expect("interface plan: rejects same address", cli("interface-plan", "192.0.2.10", "192.0.2.10", "--json")[0] == 1)
+expect("interface plan: rejects unknown address", cli("interface-plan", "192.0.2.10", "198.51.100.11", "--json")[0] == 1)
+expect("interface plan: rejects non-IPv4", cli("interface-plan", "192.0.2.10", "::1", "--json")[0] == 1)
+mode["ip_data"][("address", "show")][1]["operstate"] = "UP"
+binding_base = json.loads(json.dumps(base))
+binding_base["inbounds"][0]["protocol"] = "vless"
+binding_base["outbounds"] = [{"tag": "direct", "protocol": "freedom"}, {"tag": "block", "protocol": "blackhole"}]
+open(ex.BASE, "w").write(json.dumps(binding_base))
+marker = ex.BASE + ".dual-interface"
+before = open(ex.BASE).read()
+expect("interface apply: explicit confirmation required", cli("interface-apply", "192.0.2.10", "198.51.100.10")[0] == 1 and open(ex.BASE).read() == before)
+mode["test_rc"] = 1
+expect("interface apply: validation failure rolls back", cli("interface-apply", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 1 and open(ex.BASE).read() == before and not os.path.exists(marker))
+mode["test_rc"] = 0
+original_restart = ex.restart_xray
+attempts_binding = []
+def fail_binding_once():
+    attempts_binding.append(1)
+    if len(attempts_binding) == 1:
+        raise SystemExit(1)
+ex.restart_xray = fail_binding_once
+try:
+    expect("interface apply: restart failure rolls back", cli("interface-apply", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 1 and open(ex.BASE).read() == before and not os.path.exists(marker) and len(attempts_binding) == 2)
+finally:
+    ex.restart_xray = original_restart
+mode["ip_data"][route_key] = [{"dev": "eth0"}]
+expect("interface apply: mismatched routing refused", cli("interface-apply", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 1 and open(ex.BASE).read() == before)
+mode["ip_data"][route_key] = [{"dev": "eth1"}]
+expect("interface apply: success", cli("interface-apply", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 0 and os.path.exists(marker))
+expect("interface status: managed binding", ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "configured")
+expect("interface status: mismatch detected", ex.interface_binding_status(binding_base)["state"] == "conflict")
+expect("interface link: private input does not use egress address", ex.users_report(json.load(open(ex.BASE)), None)[0]["link"] is None)
+expect("interface link: explicit endpoint preserved", "@vpn.example:443" in ex.users_report(json.load(open(ex.BASE)), "vpn.example")[0]["link"])
+bound = json.load(open(ex.BASE))
+expect("interface apply: only binding fields changed", bound["inbounds"][0].pop("listen") == "192.0.2.10" and bound["outbounds"][0].pop("sendThrough") == "198.51.100.10" and bound == binding_base)
+expect("interface apply: second apply refused", cli("interface-apply", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 1)
+changed = json.load(open(ex.BASE))
+changed["log"] = {"loglevel": "debug"}
+open(ex.BASE, "w").write(json.dumps(changed))
+binding_base["log"] = {"loglevel": "debug"}
+expect("interface reset: restored original config", cli("interface-reset", "--confirm")[0] == 0 and json.load(open(ex.BASE)) == binding_base and not os.path.exists(marker))
+expect("interface status: reset", ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "unconfigured")
+original_arm = ex.arm_interface_trial
+armed = []
+def fake_arm(token):
+    armed.append(token)
+ex.arm_interface_trial = fake_arm
+try:
+    c, o, e = cli("interface-trial", "192.0.2.10", "198.51.100.10", "--confirm")
+    trial = json.loads(o)
+    token = trial["token"]
+    expect("trial: armed before confirmation", c == 0 and armed == [token] and ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "pending")
+    c, o, e = cli("interface-status", "--json")
+    expect("trial: status restores operation token", c == 0 and json.loads(o)["token"] == token and json.loads(o)["state"] == "pending")
+    expect("trial: wrong confirmation refused", cli("interface-confirm", "0" * 32, "--confirm")[0] == 1)
+    expect("trial: rollback without confirmation", cli("interface-expire", token)[0] == 0 and json.load(open(ex.BASE)) == binding_base and not os.path.exists(marker))
+    c, o, e = cli("interface-trial", "192.0.2.10", "198.51.100.10", "--confirm")
+    token2 = json.loads(o)["token"]
+    expect("trial: stale timer ignored", cli("interface-expire", token)[0] == 0 and ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "pending")
+    expect("trial: explicit confirmation", cli("interface-confirm", token2, "--confirm")[0] == 0 and ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "configured")
+    expect("trial: confirmed binding survives timer", cli("interface-expire", token2)[0] == 0 and ex.interface_binding_status(json.load(open(ex.BASE)))["state"] == "configured")
+    cli("interface-reset", "--confirm")
+    c, o, e = cli("interface-trial", "192.0.2.10", "198.51.100.10", "--confirm")
+    token3 = json.loads(o)["token"]
+    expired = ex.load(marker)
+    expired["trial"]["deadline"] = 0
+    ex.save(marker, expired)
+    expect("trial: late confirmation refused", cli("interface-confirm", token3, "--confirm")[0] == 1)
+    ex.recover_expired_interface_trial()
+    expect("trial: expired binding restored by maintenance", not os.path.exists(marker) and json.load(open(ex.BASE)) == binding_base)
+    ex.save(marker, {"incoming": "192.0.2.10", "outgoing": "198.51.100.10", "trial": {"token": token2, "deadline": 0}})
+    expect("trial: interrupted before config write recovers", cli("interface-expire", token2)[0] == 0 and not os.path.exists(marker))
+    def fail_arm(token):
+        raise SystemExit(1)
+    ex.arm_interface_trial = fail_arm
+    expect("trial: timer failure leaves config untouched", cli("interface-trial", "192.0.2.10", "198.51.100.10", "--confirm")[0] == 1 and not os.path.exists(marker) and json.load(open(ex.BASE)) == binding_base)
+finally:
+    ex.arm_interface_trial = original_arm
+open(ex.BASE, "w").write(json.dumps(base))
+if os.path.exists(ex.EXITS): os.remove(ex.EXITS)
+mode["ip_data"] = {}
 
 c, o, e = cli("user", "list", "--json")
 u = json.loads(o)
@@ -98,6 +207,28 @@ expect("remove", c == 0 and "phone-1" not in open(os.path.join(tmp, "00_base.jso
 c, o, e = cli("user", "remove", "default")
 expect("remove: последнего нельзя", c == 1 and "последнего" in e)
 c, o, e = cli("user", "remove", "nope"); expect("remove: нет такого", c == 1)
+# Recovery after validation succeeds but the service fails to restart.
+before_files = {p: open(p, "rb").read() if os.path.exists(p) else None for p in (ex.BASE, ex.EXITS)}
+original_restart = ex.restart_xray
+attempts = []
+def fail_once():
+    attempts.append(1)
+    if len(attempts) == 1:
+        raise SystemExit(1)
+ex.restart_xray = fail_once
+try:
+    try:
+        ex.apply({"changed": True}, {"outbounds": []})
+    except SystemExit:
+        pass
+    expect("restart failure: recovery attempted", len(attempts) == 2)
+    expect("restart failure: all files restored",
+           all((open(p, "rb").read() if os.path.exists(p) else None) == old
+               for p, old in before_files.items()))
+finally:
+    ex.restart_xray = original_restart
+expect("builtin commands locked", "builtin" in ex.LOCKED)
+
 saved_stats = dict(stats)
 for empty in ({}, {"stat": []}, {"stat": None}):
     stats.clear(); stats.update(empty)
@@ -763,7 +894,7 @@ expect("sni set: конфиг обновлён, ключи Reality те же",
        c == 0 and rs["serverNames"] == ["newsite.example"] and rs["dest"] == "newsite.example:443"
        and rs["privateKey"] == "PRIV" and rs["shortIds"] == ["ab12"], (c, o, e))
 expect("sni set: отчёт", r == {"old": "site.example", "new": "newsite.example", "changed": True, "check": "ok",
-                               "keep_old": False, "serverNames": ["newsite.example"], "mode": "bridge"}, r)
+                               "keep_old": False, "serverNames": ["newsite.example"], "mode": "simple"}, r)
 expect("sni set: в ссылке пользователя новый sni",
        "sni=newsite.example" in json.loads(cli("user", "list", "--json")[1])[0]["link"])
 expect("sni set: тот же домен — ничего не меняется",
@@ -789,7 +920,7 @@ open(ex.EXIT_CONF, "w").write("{}\n")
 c, o, e = cli("sni", "set", "ok.example", "--json")
 rs = json.load(open(base_path))["inbounds"][0]["streamSettings"]["realitySettings"]
 expect("sni set: пустой config.json рядом с мостом — это мост",
-       c == 0 and rs["serverNames"] == ["ok.example"] and json.loads(o)["mode"] == "bridge", (o, e))
+       c == 0 and rs["serverNames"] == ["ok.example"] and json.loads(o)["mode"] == "simple", (o, e))
 
 # Открытый для клиентов выход: реальный config.json + 00_base.json — sni set запрещён.
 open(ex.EXIT_CONF, "w").write(json.dumps({"inbounds": [{"port": 443,
@@ -811,6 +942,15 @@ expect("sni set: на выходе меняет config.json, ключи те ж�
        and rs["shortIds"] == ["cd34"], rs)
 expect("sni set: на выходе режим exit",
        json.loads(cli("sni", "set", "f.example", "--json")[1])["mode"] == "exit")
+exit_live = json.load(open(ex.EXIT_CONF))
+exit_live["inbounds"][0].update(protocol="vless", settings={"clients": [{"id": "aaaaaaaa-0000-0000-0000-000000000000", "flow": "xtls-rprx-vision"}]})
+open(ex.EXIT_CONF, "w").write(json.dumps(exit_live))
+old_key_output = mode["x25519"]
+mode["x25519"] = "PrivateKey: PRIV\nPassword (PublicKey): PUBKEY123\n"
+c, o, e = cli("exit", "link", "--host", "vpn.example", "--json")
+expect("exit link: current SNI and client endpoint", c == 0 and "@vpn.example:443" in json.loads(o)["link"] and "sni=f.example" in json.loads(o)["link"] and "pbk=PUBKEY123" in json.loads(o)["link"], (o, e))
+expect("exit link: invalid endpoint rejected", cli("exit", "link", "--host", "https://vpn.example", "--json")[0] == 1)
+mode["x25519"] = old_key_output
 mode["test_rc"] = 1  # xray не принял конфиг выхода — откат
 before_exit = open(ex.EXIT_CONF).read()
 cli("sni", "set", "g.example")
@@ -836,6 +976,19 @@ cli("sni", "set", "c.example", "--json")
 rs = json.load(open(base_path))["inbounds"][0]["streamSettings"]["realitySettings"]
 expect("sni set: без --keep-old прежний отбрасывается", rs["serverNames"] == ["c.example"], rs)
 
+# Xray supports target as an alias of dest. Preserve the actual field(s).
+target_base = json.load(open(base_path))
+target_rs = target_base["inbounds"][0]["streamSettings"]["realitySettings"]
+target_rs["target"] = target_rs.pop("dest")
+target_rs["serverNames"] = ["a.example", "c.example"]
+open(base_path, "w").write(json.dumps(target_base))
+c, o, e = cli("sni", "set", "d.example", "--keep-old", "--json")
+target_rs = json.load(open(base_path))["inbounds"][0]["streamSettings"]["realitySettings"]
+expect("sni: target alias and actual previous SNI", c == 0 and json.loads(o)["old"] == "c.example" and target_rs["target"] == "d.example:443" and "dest" not in target_rs, (o, e))
+expect("sni: target status", ex.current_sni(target_rs) == "d.example")
+expect("sni: empty names handled", ex.current_sni({"serverNames": []}) is None)
+expect("sni: target-only no-op", json.loads(cli("sni", "set", "d.example", "--keep-old", "--json")[1])["changed"] is False)
+
 # exit sni на мосту: обновление serverName у выхода (например, после смены SNI на выходе).
 ex_exits = {"outbounds": [{"tag": "exit-nl1", "protocol": "vless",
     "settings": {"vnext": [{"address": "198.51.100.20", "port": 443,
@@ -849,6 +1002,7 @@ c, o, e = cli("exit", "sni", "nl1", "new.example", "--json")
 rs = json.load(open(exits_path))["outbounds"][0]["streamSettings"]["realitySettings"]
 expect("exit sni: serverName выхода обновлён",
        c == 0 and rs["serverName"] == "new.example" and json.loads(o)["changed"] is True, (o, e))
+expect("exit sni: list reports current SNI", json.loads(cli("list", "--json")[1])["exits"][0]["sni"] == "new.example")
 expect("exit sni: неизвестный выход отклонён", cli("exit", "sni", "nope", "x.example")[0] == 1)
 expect("exit sni: неверный домен отклонён", cli("exit", "sni", "nl1", "не домен")[0] == 1)
 os.remove(exits_path)

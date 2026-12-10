@@ -1,0 +1,19 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'org.pereprava.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.pereprava.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '0.2.0-core-preview'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+    testImplementation 'junit:junit:4.13.2'
+}

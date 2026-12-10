@@ -25,22 +25,28 @@ const (
 
 // ClientRequest — с чем подключаться.
 type ClientRequest struct {
+	DirectSites string `json:"directSites"`
+	DirectApps  string `json:"directApps"`
 	Link        string `json:"link"`
 	ServerID    string `json:"serverId"` // откуда ссылка: сервер и пользователь из списка, для подсказки в интерфейсе
 	User        string `json:"user"`
 	SystemProxy bool   `json:"systemProxy"`
 	TUN         bool   `json:"tun"`
 	Country     string `json:"country"` // сайты этой страны — напрямую; пусто — всё через сервер
+	DNSServers  string `json:"dnsServers"`
 }
 
 // clientSaved — последние настройки клиента в client.json; ссылка зашифрована (store.Encrypt).
 type clientSaved struct {
+	DirectSites string `json:"directSites"`
+	DirectApps  string `json:"directApps"`
 	LinkEnc     string `json:"link"`
 	ServerID    string `json:"serverId"`
 	User        string `json:"user"`
 	SystemProxy bool   `json:"systemProxy"`
 	TUN         bool   `json:"tun"`
 	Country     string `json:"country"`
+	DNSServers  string `json:"dnsServers"`
 }
 
 // ClientInfo — состояние клиента для интерфейса.
@@ -53,6 +59,7 @@ type ClientInfo struct {
 	SystemProxy bool          `json:"systemProxy"`
 	TUN         bool          `json:"tun"`
 	Country     string        `json:"country"`
+	DNSServers  string        `json:"dnsServers"`
 	TunReady    bool          `json:"tunReady"`
 	TunHint     string        `json:"tunHint"`
 	OS          string        `json:"os"`
@@ -62,15 +69,20 @@ type ClientInfo struct {
 }
 
 type clientState struct {
-	mu      sync.Mutex
-	runner  client.Runner
-	running ClientRequest
-	name    string
-	host    string
-	err     string
+	opMu       sync.Mutex
+	generation uint64
+	mu         sync.Mutex
+	runner     client.Runner
+	running    ClientRequest
+	name       string
+	host       string
+	err        string
 }
 
 func (a *App) clientDir() string { return filepath.Join(a.store.Dir(), "client") }
+
+// ClientProcesses returns locally running executable names for the exclusion picker.
+func (a *App) ClientProcesses() ([]string, error) { return client.RunningProcesses() }
 
 // clientExe — путь к Xray клиента; пусто, если он ещё не скачан.
 func (a *App) clientExe() string {
@@ -101,7 +113,8 @@ func (a *App) ClientState() ClientInfo {
 		Running: cs.runner.Running(), Name: cs.name, Host: cs.host,
 		SocksPort: clientSocksPort, HTTPPort: clientHTTPPort,
 		SystemProxy: cs.running.SystemProxy, TUN: cs.running.TUN, Country: cs.running.Country,
-		Error: cs.err, Log: cs.runner.Log(), OS: goruntime.GOOS,
+		DNSServers: cs.running.DNSServers,
+		Error:      cs.err, Log: cs.runner.Log(), OS: goruntime.GOOS,
 	}
 	info.TunReady, info.TunHint = client.TunReady(a.clientExe())
 	if saved, err := a.loadClientSaved(); err == nil {
@@ -124,7 +137,7 @@ func (a *App) loadClientSaved() (ClientRequest, error) {
 	if err != nil {
 		return req, err
 	}
-	return ClientRequest{Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country}, nil
+	return ClientRequest{Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country, DNSServers: s.DNSServers, DirectSites: s.DirectSites, DirectApps: s.DirectApps}, nil
 }
 
 func (a *App) saveClient(req ClientRequest) error {
@@ -133,25 +146,41 @@ func (a *App) saveClient(req ClientRequest) error {
 		return err
 	}
 	data, _ := json.MarshalIndent(clientSaved{LinkEnc: enc, ServerID: req.ServerID, User: req.User,
-		SystemProxy: req.SystemProxy, TUN: req.TUN, Country: req.Country}, "", "  ")
+		SystemProxy: req.SystemProxy, TUN: req.TUN, Country: req.Country, DNSServers: req.DNSServers, DirectSites: req.DirectSites, DirectApps: req.DirectApps}, "", "  ")
 	return os.WriteFile(filepath.Join(a.store.Dir(), "client.json"), data, 0o600)
 }
 
 // ClientConnect запускает встроенный клиент: локальный Xray с SOCKS5 и HTTP-прокси на 127.0.0.1,
 // по желанию — системный прокси или режим TUN для всего трафика.
 func (a *App) ClientConnect(req ClientRequest) error {
+	cs := &a.client
+	cs.opMu.Lock()
+	defer cs.opMu.Unlock()
 	link, err := client.ParseLink(req.Link)
 	if err != nil {
 		return err
 	}
+	domains, ips, processes, err := client.ParseExclusions(req.DirectSites, req.DirectApps)
+	if err != nil {
+		return err
+	}
+	// Preserve saved app exclusions in other modes, but only apply them in TUN.
 	if req.TUN {
+		if _, err := client.ParseDNSServers(req.DNSServers); err != nil {
+			return err
+		}
 		if ok, hint := client.TunReady(a.clientExe()); !ok && a.clientExe() != "" {
 			return errors.New(hint + " Нажмите «Дать права для TUN».")
 		}
 	}
-	cs := &a.client
 	if cs.runner.Running() {
-		a.ClientDisconnect()
+		a.clientDisconnectLocked()
+	} else {
+		// An exit callback may still be waiting for opMu. Restore before reuse.
+		cs.generation++
+		if err := client.RestoreSystemProxy(a.proxyBackup()); err != nil {
+			return fmt.Errorf("не удалось восстановить предыдущий прокси: %w", err)
+		}
 	}
 	for _, p := range []int{clientSocksPort, clientHTTPPort} {
 		if !client.PortFree(p) {
@@ -165,7 +194,7 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	if err := a.installClientXray(dir); err != nil {
 		return err
 	}
-	opts := client.Options{SocksPort: clientSocksPort, HTTPPort: clientHTTPPort, TUN: req.TUN}
+	opts := client.Options{SocksPort: clientSocksPort, HTTPPort: clientHTTPPort, TUN: req.TUN, DNSServers: req.DNSServers}
 	if req.Country != "" {
 		geoip, _ := os.ReadFile(filepath.Join(dir, "geoip.dat"))
 		geosite, _ := os.ReadFile(filepath.Join(dir, "geosite.dat"))
@@ -173,6 +202,11 @@ func (a *App) ClientConnect(req ClientRequest) error {
 		if err != nil {
 			return fmt.Errorf("%v: обновите списки сайтов (кнопка «Обновить списки сайтов» у любого сервера скачает полные списки и на этот компьютер)", err)
 		}
+	}
+	opts.DirectDomains = append(opts.DirectDomains, domains...)
+	opts.DirectIPs = append(opts.DirectIPs, ips...)
+	if req.TUN {
+		opts.DirectProcesses = processes
 	}
 	cfg, err := client.Config(link, opts)
 	if err != nil {
@@ -182,16 +216,24 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
 		return err
 	}
+	cs.generation++
+	generation := cs.generation
 	cs.mu.Lock()
 	cs.err = ""
-	cs.runner.OnExit = func(err error) {
+	cs.mu.Unlock()
+	cs.runner.SetOnExit(func(err error) {
+		cs.opMu.Lock()
+		defer cs.opMu.Unlock()
+		if cs.generation != generation {
+			return
+		}
 		_ = client.RestoreSystemProxy(a.proxyBackup())
 		cs.mu.Lock()
-		cs.err = "Xray завершился сам: " + fmt.Sprint(err)
+		cs.running = ClientRequest{}
+		cs.err = "Xray завершился сам; VPN не защищает трафик: " + fmt.Sprint(err)
 		cs.mu.Unlock()
 		runtime.EventsEmit(a.ctx, "client")
-	}
-	cs.mu.Unlock()
+	})
 	exe := filepath.Join(dir, client.ExeName)
 	if req.TUN {
 		// Xray мог только что скачаться или обновиться: права на сеть у нового файла нужно выдать заново.
@@ -220,6 +262,13 @@ func (a *App) ClientConnect(req ClientRequest) error {
 
 // ClientDisconnect останавливает клиент и возвращает прежний системный прокси.
 func (a *App) ClientDisconnect() {
+	a.client.opMu.Lock()
+	defer a.client.opMu.Unlock()
+	a.clientDisconnectLocked()
+}
+
+func (a *App) clientDisconnectLocked() {
+	a.client.generation++
 	a.client.runner.Stop()
 	_ = client.RestoreSystemProxy(a.proxyBackup())
 	a.client.mu.Lock()

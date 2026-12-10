@@ -2,9 +2,80 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"vless-bridge/internal/store"
 )
+
+func TestClientSavedDNS(t *testing.T) {
+	t.Setenv("PEREPRAVA_KEY_FILE", filepath.Join(t.TempDir(), "secret.key"))
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.store = s
+	req := ClientRequest{Link: "vless://test", TUN: true, DNSServers: "9.9.9.9, 149.112.112.112"}
+	if err := a.saveClient(req); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.loadClientSaved()
+	if err != nil || got != req {
+		t.Fatalf("saved settings mismatch: %v", err)
+	}
+}
+
+func TestSeparateClientHost(t *testing.T) {
+	for _, value := range []string{"192.0.2.10", "vpn.example", "xn--e1afmkfd.xn--p1ai"} {
+		if !validClientHost(value) {
+			t.Errorf("rejected %q", value)
+		}
+	}
+	for _, value := range []string{"https://vpn.example", "vpn.example:443", "999.999.1.1", "0.0.0.0", "::1", "a..example", "-a.example"} {
+		if validClientHost(value) {
+			t.Errorf("accepted %q", value)
+		}
+	}
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.store = s
+	in := ServerInput{Host: "192.0.2.1", ClientHost: "vpn.example", User: "root", AuthType: "key", KeyPath: "test-key"}
+	v, err := a.SaveServer(in)
+	if err != nil || v.ClientHost != "vpn.example" || v.Host != in.Host {
+		t.Fatalf("save: %+v %v", v, err)
+	}
+	got, err := s.Get(v.ID)
+	if err != nil || clientHost(got) != "vpn.example" || got.Host != in.Host {
+		t.Fatalf("stored host: %v", err)
+	}
+	in.ID, in.ClientHost = v.ID, ""
+	if _, err := a.SaveServer(in); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(v.ID)
+	if err != nil || clientHost(got) != in.Host {
+		t.Fatal("legacy fallback broken")
+	}
+}
+
+func TestInterfaceValidation(t *testing.T) {
+	if err := validateInterfaceAddresses("192.0.2.10", "198.51.100.10"); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range [][2]string{{"192.0.2.10", "192.0.2.10"}, {"::1", "192.0.2.1"}, {"1.2.3.4;id", "192.0.2.1"}} {
+		if validateInterfaceAddresses(input[0], input[1]) == nil {
+			t.Fatalf("accepted %v", input)
+		}
+	}
+	if NewApp().InterfaceConfirm("unused", "invalid") == nil {
+		t.Fatal("accepted invalid token")
+	}
+}
 
 func TestSetupCommand(t *testing.T) {
 	cmd, err := setupCommand("/tmp/d", "bridge", "site.ru", "", "", 2222, 443)
@@ -69,6 +140,28 @@ func TestParsePoll(t *testing.T) {
 	st = parsePoll("run\n0\n\n" + pollMark + "\n")
 	if !st.done || st.code != 0 {
 		t.Fatalf("код записан, юнит ещё не ушёл: %+v", st)
+	}
+}
+
+func TestVerifySNIStatus(t *testing.T) {
+	data := map[string]any{"sni": "new.example", "xray": map[string]any{"active": true}, "server_names": []any{"old.example", "new.example"}}
+	if !verifySNIStatus(data, "new.example", true) || verifySNIStatus(data, "new.example", false) || verifySNIStatus(data, "old.example", true) {
+		t.Fatal("wrong SNI verification")
+	}
+	data["server_names"] = []any{"new.example"}
+	if !verifySNIStatus(data, "new.example", false) {
+		t.Fatal("single name verification failed")
+	}
+	data["xray"] = map[string]any{"active": false}
+	if verifySNIStatus(data, "new.example", false) {
+		t.Fatal("inactive Xray incorrectly verified")
+	}
+}
+
+func TestVerifyExitSNI(t *testing.T) {
+	data := map[string]any{"exits": []any{map[string]any{"name": "nl1", "sni": "new.example"}, map[string]any{"name": "nl2", "sni": "old.example"}}}
+	if !verifyExitSNI(data, "nl1", "new.example") || verifyExitSNI(data, "nl2", "new.example") || verifyExitSNI(data, "nl3", "new.example") {
+		t.Fatal("wrong exit SNI verification")
 	}
 }
 

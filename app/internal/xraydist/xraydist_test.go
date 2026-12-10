@@ -72,6 +72,27 @@ func TestExtract(t *testing.T) {
 	}
 }
 
+func TestExtractRejectsDuplicate(t *testing.T) {
+	if _, err := Extract(makeZip(t, "xray", "geoip.dat", "geosite.dat", "xray")); err == nil {
+		t.Fatal("duplicate archive entry accepted")
+	}
+}
+
+func TestExtractRejectsOversize(t *testing.T) {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	_, err := w.CreateRaw(&zip.FileHeader{Name: "xray", Method: zip.Store, UncompressedSize64: maxArchive + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Extract(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected archive size error, got %v", err)
+	}
+}
+
 func TestDownloadGeo(t *testing.T) {
 	files := map[string][]byte{"/geoip.dat": []byte("ip-список"), "/dlc.dat": []byte("сайты")}
 	broken := false

@@ -52,6 +52,15 @@ func TestConfig(t *testing.T) {
 		t.Error("ожидались socks и http")
 	}
 	data, _ = Config(l, Options{SocksPort: 1, HTTPPort: 2, TUN: true})
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	dns := cfg["dns"].(map[string]any)
+	rules := cfg["routing"].(map[string]any)["rules"].([]any)
+	first := rules[0].(map[string]any)
+	if dns["tag"] != "dns-upstream" || first["outboundTag"] != "proxy" || first["inboundTag"].([]any)[0] != dns["tag"] {
+		t.Fatal("DNS upstream traffic must be routed through proxy before direct rules")
+	}
 	s = string(data)
 	for _, want := range []string{`"protocol": "tun"`, `"autoOutboundsInterface": "auto"`, `"autoSystemRoutingTable"`, `"protocol": "dns"`} {
 		if !strings.Contains(s, want) {
@@ -60,6 +69,31 @@ func TestConfig(t *testing.T) {
 	}
 	if _, err := Config(Link{}, Options{}); err == nil {
 		t.Error("без ссылки — ошибка")
+	}
+}
+
+func TestCustomDNS(t *testing.T) {
+	l, _ := ParseLink(goodLink)
+	data, err := Config(l, Options{TUN: true, DNSServers: "9.9.9.9, 149.112.112.112 9.9.9.9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	dns := cfg["dns"].(map[string]any)["servers"].([]any)
+	if len(dns) != 2 || dns[0] != "9.9.9.9" || dns[1] != "149.112.112.112" {
+		t.Fatalf("unexpected DNS: %v", dns)
+	}
+	tun := cfg["inbounds"].([]any)[2].(map[string]any)["settings"].(map[string]any)["dns"].([]any)
+	if len(tun) != 2 || tun[0] != dns[0] || tun[1] != dns[1] {
+		t.Fatalf("TUN and resolver DNS differ: %v %v", tun, dns)
+	}
+	for _, input := range []string{"localhost", "https://dns.example", "::1", "0.0.0.0", "127.0.0.1", ",,", "1.1.1.1,broken", "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5"} {
+		if _, err := Config(l, Options{TUN: true, DNSServers: input}); err == nil {
+			t.Errorf("accepted %q", input)
+		}
 	}
 }
 

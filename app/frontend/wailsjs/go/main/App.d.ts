@@ -19,6 +19,12 @@ export function ChangeBuiltin(arg1:string,arg2:string,arg3:string):Promise<any>;
 
 export function CheckExits(arg1:string):Promise<any>;
 
+export function InterfacePlan(arg1:string,arg2:string,arg3:string):Promise<any>;
+export function InterfaceState(arg1:string):Promise<any>;
+export function InterfaceTrial(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function InterfaceConfirm(arg1:string,arg2:string):Promise<void>;
+export function InterfaceReset(arg1:string):Promise<void>;
+
 export function CheckReach(arg1:string,arg2:string):Promise<any>;
 
 export function CheckSNI(arg1:string,arg2:string):Promise<any>;
@@ -110,5 +116,7 @@ export function UpdateTool(arg1:string):Promise<void>;
 export function UpdateXray(arg1:string):Promise<void>;
 
 export function UpdateXrayFromFile(arg1:string,arg2:string):Promise<void>;
+
+export function ClientProcesses():Promise<Array<string>>;
 
 export function UseExit(arg1:string,arg2:string):Promise<void>;

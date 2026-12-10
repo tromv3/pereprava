@@ -36,12 +36,15 @@ export namespace backup {
 export namespace main {
 	
 	export class ClientRequest {
+	    directSites: string;
+	    directApps: string;
 	    link: string;
 	    serverId: string;
 	    user: string;
 	    systemProxy: boolean;
 	    tun: boolean;
 	    country: string;
+	    dnsServers: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ClientRequest(source);
@@ -50,11 +53,14 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.link = source["link"];
+	        this.directSites = source["directSites"];
+	        this.directApps = source["directApps"];
 	        this.serverId = source["serverId"];
 	        this.user = source["user"];
 	        this.systemProxy = source["systemProxy"];
 	        this.tun = source["tun"];
 	        this.country = source["country"];
+	        this.dnsServers = source["dnsServers"];
 	    }
 	}
 	export class ClientInfo {
@@ -66,6 +72,7 @@ export namespace main {
 	    systemProxy: boolean;
 	    tun: boolean;
 	    country: string;
+	    dnsServers: string;
 	    tunReady: boolean;
 	    tunHint: string;
 	    os: string;
@@ -87,6 +94,7 @@ export namespace main {
 	        this.systemProxy = source["systemProxy"];
 	        this.tun = source["tun"];
 	        this.country = source["country"];
+	        this.dnsServers = source["dnsServers"];
 	        this.tunReady = source["tunReady"];
 	        this.tunHint = source["tunHint"];
 	        this.os = source["os"];
@@ -118,6 +126,7 @@ export namespace main {
 	    id: string;
 	    name: string;
 	    host: string;
+	    clientHost: string;
 	    port: number;
 	    user: string;
 	    authType: string;
@@ -135,6 +144,7 @@ export namespace main {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.host = source["host"];
+	        this.clientHost = source["clientHost"];
 	        this.port = source["port"];
 	        this.user = source["user"];
 	        this.authType = source["authType"];
@@ -148,6 +158,7 @@ export namespace main {
 	    id: string;
 	    name: string;
 	    host: string;
+	    clientHost: string;
 	    port: number;
 	    user: string;
 	    authType: string;
@@ -165,6 +176,7 @@ export namespace main {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.host = source["host"];
+	        this.clientHost = source["clientHost"];
 	        this.port = source["port"];
 	        this.user = source["user"];
 	        this.authType = source["authType"];

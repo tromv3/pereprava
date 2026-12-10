@@ -22,7 +22,13 @@ type Runner struct {
 	exitErr error
 	lines   []string
 	stopped bool
-	OnExit  func(err error) // Xray завершился сам, а не по Stop
+	onExit  func(err error) // Xray завершился сам, а не по Stop
+}
+
+func (r *Runner) SetOnExit(fn func(error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onExit = fn
 }
 
 const maxLines = 200
@@ -67,6 +73,8 @@ func (r *Runner) Start(xray, config, dir string, waitPort int) error {
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
 		r.mu.Unlock()
 		return fmt.Errorf("не удалось запустить Xray: %w", err)
 	}
@@ -78,9 +86,13 @@ func (r *Runner) Start(xray, config, dir string, waitPort int) error {
 
 	go func() {
 		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			r.add(sc.Text())
 		}
+		// If a line exceeds the scanner limit, continue draining the pipe.
+		_, _ = io.Copy(io.Discard, pr)
+		pr.Close()
 	}()
 	go func() {
 		err := cmd.Wait()
@@ -89,7 +101,7 @@ func (r *Runner) Start(xray, config, dir string, waitPort int) error {
 		r.cmd = nil
 		r.exitErr = err
 		stopped := r.stopped
-		cb := r.OnExit
+		cb := r.onExit
 		r.mu.Unlock()
 		close(done)
 		if !stopped && cb != nil {
