@@ -84,19 +84,17 @@ func (r *Runner) Start(xray, config, dir string, waitPort int) error {
 	done := r.done
 	r.mu.Unlock()
 
+	drained := make(chan struct{})
 	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64*1024), 1024*1024)
-		for sc.Scan() {
-			r.add(sc.Text())
-		}
-		// If a line exceeds the scanner limit, continue draining the pipe.
-		_, _ = io.Copy(io.Discard, pr)
+		r.readLog(pr)
 		pr.Close()
+		close(drained)
 	}()
 	go func() {
 		err := cmd.Wait()
 		pw.Close()
+		// Finish the final line before exposing the exit or reusing the runner.
+		<-drained
 		r.mu.Lock()
 		r.cmd = nil
 		r.exitErr = err
@@ -124,6 +122,28 @@ func (r *Runner) Start(xray, config, dir string, waitPort int) error {
 	}
 	r.Stop()
 	return fmt.Errorf("Xray не начал работать за 8 секунд: %s", r.tail())
+}
+
+// Bound memory even for unterminated lines and resume at the next newline.
+func (r *Runner) readLog(src io.Reader) {
+	reader := bufio.NewReaderSize(src, 64*1024)
+	for {
+		line, more, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
+		if more {
+			r.add("[Слишком длинная строка журнала пропущена]")
+			for more {
+				_, more, err = reader.ReadLine()
+				if err != nil {
+					return
+				}
+			}
+			continue
+		}
+		r.add(string(line))
+	}
 }
 
 func (r *Runner) tail() string {

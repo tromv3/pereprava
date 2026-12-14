@@ -52,9 +52,9 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.link = source["link"];
 	        this.directSites = source["directSites"];
 	        this.directApps = source["directApps"];
+	        this.link = source["link"];
 	        this.serverId = source["serverId"];
 	        this.user = source["user"];
 	        this.systemProxy = source["systemProxy"];

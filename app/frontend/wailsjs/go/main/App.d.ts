@@ -19,12 +19,6 @@ export function ChangeBuiltin(arg1:string,arg2:string,arg3:string):Promise<any>;
 
 export function CheckExits(arg1:string):Promise<any>;
 
-export function InterfacePlan(arg1:string,arg2:string,arg3:string):Promise<any>;
-export function InterfaceState(arg1:string):Promise<any>;
-export function InterfaceTrial(arg1:string,arg2:string,arg3:string):Promise<void>;
-export function InterfaceConfirm(arg1:string,arg2:string):Promise<void>;
-export function InterfaceReset(arg1:string):Promise<void>;
-
 export function CheckReach(arg1:string,arg2:string):Promise<any>;
 
 export function CheckSNI(arg1:string,arg2:string):Promise<any>;
@@ -43,6 +37,8 @@ export function ClientDisconnect():Promise<void>;
 
 export function ClientEnableTUN():Promise<void>;
 
+export function ClientProcesses():Promise<Array<string>>;
+
 export function ClientState():Promise<main.ClientInfo>;
 
 export function CloseExit(arg1:string):Promise<void>;
@@ -58,6 +54,16 @@ export function ImportXray(arg1:string):Promise<string>;
 export function InspectBackup(arg1:string):Promise<backup.Header>;
 
 export function Install(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:number):Promise<void>;
+
+export function InterfaceConfirm(arg1:string,arg2:string):Promise<void>;
+
+export function InterfacePlan(arg1:string,arg2:string,arg3:string):Promise<any>;
+
+export function InterfaceReset(arg1:string):Promise<void>;
+
+export function InterfaceState(arg1:string):Promise<any>;
+
+export function InterfaceTrial(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function LatestXray():Promise<string>;
 
@@ -95,8 +101,6 @@ export function SetCountry(arg1:string,arg2:string):Promise<any>;
 
 export function SetSNI(arg1:string,arg2:string,arg3:boolean):Promise<any>;
 
-export function UpdateExitSNI(arg1:string,arg2:string,arg3:string):Promise<any>;
-
 export function SetUserEnabled(arg1:string,arg2:string,arg3:boolean):Promise<any>;
 
 export function SetUserLimit(arg1:string,arg2:string,arg3:string,arg4:number):Promise<any>;
@@ -107,6 +111,8 @@ export function TrustServer(arg1:string,arg2:string):Promise<void>;
 
 export function Uninstall(arg1:string):Promise<void>;
 
+export function UpdateExitSNI(arg1:string,arg2:string,arg3:string):Promise<any>;
+
 export function UpdateGeodata(arg1:string):Promise<void>;
 
 export function UpdateGeodataFromFiles(arg1:string,arg2:Array<string>):Promise<void>;
@@ -116,7 +122,5 @@ export function UpdateTool(arg1:string):Promise<void>;
 export function UpdateXray(arg1:string):Promise<void>;
 
 export function UpdateXrayFromFile(arg1:string,arg2:string):Promise<void>;
-
-export function ClientProcesses():Promise<Array<string>>;
 
 export function UseExit(arg1:string,arg2:string):Promise<void>;
