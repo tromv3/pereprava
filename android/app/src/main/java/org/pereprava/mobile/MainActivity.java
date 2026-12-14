@@ -22,36 +22,164 @@ public class MainActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable monitor = new Runnable() {
         public void run() {
-            vpnStatus.setText(PerepravaVpnService.status());
             updateMtu();
+            render();
             handler.postDelayed(this, 800);
         }
     };
+    private static final int INK = 0xff102f43, SEA = 0xff006957, PAPER = 0xffeff4f6;
+    private final ScrollView[] pages = new ScrollView[4];
+    private final Button[] tabs = new Button[4];
+    private Button connect, disconnect, save, clear;
+    private TextView headline, details;
+    private boolean hasProfile, core;
+    private int selected;
+
+    private int dp(int size) {
+        return Math.round(size * getResources().getDisplayMetrics().density);
+    }
+
+    private android.graphics.drawable.GradientDrawable surface(int color, int radius) {
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        return bg;
+    }
+
+    private LinearLayout column(LinearLayout parent, int color) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.setBackground(surface(color, 22));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(14);
+        parent.addView(box, lp);
+        return box;
+    }
+
+    private TextView label(LinearLayout parent, String text, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (size >= 20) view.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        view.setPadding(0, dp(5), 0, dp(7));
+        parent.addView(view);
+        return view;
+    }
+
+    private void style(Button button, int background, int foreground) {
+        button.setAllCaps(false);
+        button.setTextColor(foreground);
+        button.setMinHeight(dp(52));
+        button.setPadding(dp(6), dp(10), dp(6), dp(10));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x32008080), surface(background, 16), null));
+        button.setStateListAnimator(null);
+    }
+
+    private void showPage(int index) {
+        selected = index;
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(pages[0].getWindowToken(), 0);
+        for (int i = 0; i < tabs.length; i++) {
+            boolean on = index == i;
+            pages[i].setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+            tabs[i].setSelected(on);
+            style(tabs[i], on ? INK : -1, on ? -1 : INK);
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("page", selected);
+    }
+
+    private void render() {
+        PerepravaVpnService.Tunnel tunnel = PerepravaVpnService.tunnel();
+        boolean active = tunnel != null;
+        String state = PerepravaVpnService.status();
+        boolean starting = !active && (state.startsWith("Подготовка") || state.startsWith("Запуск"));
+        String title = active ? "Туннель открыт" : starting ? "Подключение…" : "VPN выключен";
+        if (!title.contentEquals(headline.getText())) headline.setText(title);
+        if (!state.contentEquals(vpnStatus.getText())) vpnStatus.setText(state);
+        String info = active ? "VLESS   /   REALITY   ·   MTU " + tunnel.mtu :
+            hasProfile ? "Профиль сохранён   ·   MTU " + PerepravaVpnService.savedMtu(this) : "Добавьте ссылку VLESS в профиле";
+        if (!info.contentEquals(details.getText())) details.setText(info);
+        connect.setVisibility(active || starting ? android.view.View.GONE : android.view.View.VISIBLE);
+        disconnect.setVisibility(active || starting ? android.view.View.VISIBLE : android.view.View.GONE);
+        String action = hasProfile ? "Подключить VPN" : "Добавить профиль";
+        if (!action.contentEquals(connect.getText())) connect.setText(action);
+        connect.setEnabled(core || !hasProfile);
+        save.setEnabled(!active && !starting);
+        clear.setEnabled(!active && !starting);
+        for (Button b : new Button[]{save, clear, connect, compare, mtu}) b.setAlpha(b.isEnabled() ? 1f : .45f);
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         store = new ProfileStore(this);
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int)(20 * getResources().getDisplayMetrics().density); layout.setPadding(pad,pad,pad,pad);
-        scroll.addView(layout); setContentView(scroll);
-        TextView title = new TextView(this); title.setText("Переправа Mobile"); title.setTextSize(26); layout.addView(title);
-        TextView note = new TextView(this); note.setText("Экспериментальная версия. VPN требует совместимый локальный libXray AAR; сетевые испытания не завершены."); layout.addView(note);
-        EditText input = new EditText(this); input.setHint("Вставьте vless:// ссылку"); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE); input.setSaveEnabled(false); layout.addView(input);
-        Button save = new Button(this); save.setText("Проверить и сохранить"); layout.addView(save);
-        status = new TextView(this); layout.addView(status);
-        vpnStatus = new TextView(this); layout.addView(vpnStatus);
-        Button connect = new Button(this); connect.setText("Пробное подключение VPN"); layout.addView(connect);
-        connect.setEnabled(AndroidCore.packaged());
-        if (!connect.isEnabled()) { TextView unavailable = new TextView(this); unavailable.setText("Мобильное ядро отсутствует или несовместимо. VPN недоступен."); layout.addView(unavailable); }
+        core = AndroidCore.packaged();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(PAPER);
+        root.setFitsSystemWindows(true);
+        setContentView(root);
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackgroundColor(-1);
+        nav.setPadding(dp(4), dp(6), dp(4), dp(6));
+        String[] names = {"VPN", "Профиль", "Тесты", "Настройки"};
+        LinearLayout[] bodies = new LinearLayout[4];
+        for (int i = 0; i < names.length; i++) {
+            final int index = i;
+            ScrollView page = pages[i] = new ScrollView(this);
+            root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout body = bodies[i] = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(dp(16), dp(18), dp(16), dp(16));
+            page.addView(body);
+            label(body, i == 0 ? "Переправа" : names[i], 28, INK);
+            Button tab = tabs[i] = new Button(this);
+            tab.setText(names[i]);
+            tab.setTextSize(13);
+            tab.setOnClickListener(v -> showPage(index));
+            nav.addView(tab, new LinearLayout.LayoutParams(0, -2, i == 3 ? 1.35f : 1f));
+        }
+        root.addView(nav);
+        LinearLayout home = column(bodies[0], INK);
+        label(home, "П Е Р Е П Р А В А    /    PREVIEW", 12, 0xff82e7cc);
+        home.addView(new BridgeArt(this), new LinearLayout.LayoutParams(-1, dp(112)));
+        headline = label(home, "", 26, -1);
+        vpnStatus = label(home, "", 16, 0xffd0e3ef);
+        details = label(home, "", 14, 0xff82e7cc);
+        LinearLayout profile = column(bodies[1], -1);
+        status = label(profile, "", 16, INK);
+        label(profile, "Отключите VPN перед заменой или удалением профиля.", 14, INK);
+        LinearLayout layout = column(bodies[2], -1);
+        label(layout, "Доступ в интернет", 20, INK);
+        LinearLayout settings = column(bodies[3], -1);
+        label(settings, "Восстановление связи", 20, INK);
+        EditText input = new EditText(this); input.setHint("Вставьте vless:// ссылку"); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE); input.setSaveEnabled(false); profile.addView(input);
+        save = new Button(this); save.setText("Проверить и сохранить"); profile.addView(save);
+        connect = new Button(this); home.addView(connect);
+        if (!core) { TextView unavailable = new TextView(this); unavailable.setText("Мобильное ядро отсутствует или несовместимо. VPN недоступен."); bodies[0].addView(unavailable); }
         connect.setOnClickListener(v -> {
+            if (!hasProfile) { showPage(1); return; }
             try { Profile.parse(store.load()); } catch (Exception e) { status.setText("Сначала сохраните профиль"); return; }
             new android.app.AlertDialog.Builder(this).setMessage("Экспериментальное подключение: связь и защита от утечек не подтверждены. Начать?").setNegativeButton("Отмена",null).setPositiveButton("Начать",(d,w)-> {
                 Intent permission = VpnService.prepare(this);
                 if (permission != null) startActivityForResult(permission, VPN_REQUEST); else launchVPN();
             }).show();
         });
-        Button disconnect = new Button(this); disconnect.setText("Отключить VPN"); layout.addView(disconnect);
+        disconnect = new Button(this); disconnect.setText("Отключить VPN"); home.addView(disconnect);
+        LinearLayout shortcuts = column(bodies[0], -1);
+        label(shortcuts, "Сайт не открывается?", 20, INK);
+        label(shortcuts, "Проверьте доступ через VPN, внешний IP и размер пакетов.", 15, INK);
+        Button tests = new Button(this);
+        tests.setText("Открыть диагностику");
+        shortcuts.addView(tests);
+        tests.setOnClickListener(v -> showPage(2));
         // Android may keep VpnService bound even after stopService(). Explicitly
         // request tunnel teardown rather than waiting for onDestroy().
         disconnect.setOnClickListener(v -> startService(new Intent(this, PerepravaVpnService.class).setAction(PerepravaVpnService.STOP)));
@@ -96,7 +224,11 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences prefs = getSharedPreferences("diagnostics", MODE_PRIVATE);
         auto.setChecked(prefs.getBoolean("auto", false));
         auto.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean("auto", checked).apply());
-        layout.addView(auto);
+        settings.addView(auto);
+        label(settings, "Маршрутизация", 20, INK);
+        label(settings, "Исключения действуют после переподключения.", 15, INK);
+        layout = column(bodies[2], -1);
+        label(layout, "Маршрут и MTU", 20, INK);
         Button bridge = new Button(this); bridge.setText("Мост и MTU"); layout.addView(bridge);
         bridge.setOnClickListener(v -> chooseBridgeNetwork(bridge));
         mtu = new Button(this);
@@ -112,12 +244,22 @@ public class MainActivity extends Activity {
         Button diagnostics = new Button(this); diagnostics.setText("Диагностика DNS и маршрутов"); layout.addView(diagnostics);
         diagnostics.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
             .setTitle("Активная сеть Android").setMessage(NetworkProbe.describe(this)).setPositiveButton("Закрыть", null).show());
-        Button exclusions = new Button(this); exclusions.setText("Исключения приложений и сайтов"); layout.addView(exclusions);
+        Button exclusions = new Button(this); exclusions.setText("Исключения приложений и сайтов"); settings.addView(exclusions);
         exclusions.setOnClickListener(v -> editExclusions());
-        Button clear = new Button(this); clear.setText("Удалить сохранённый профиль"); layout.addView(clear);
-        save.setOnClickListener(v -> { try { store.save(input.getText().toString().trim()); input.setText(""); refresh(); } catch (Exception e) { status.setText("Не удалось сохранить. Проверьте ссылку или доступность защищённого хранилища."); }});
+        clear = new Button(this); clear.setText("Удалить сохранённый профиль"); profile.addView(clear);
+        for (Button b : new Button[]{tests, probe, internet, bridge, mtu, compare, diagnostics, exclusions}) {
+            style(b, PAPER, INK);
+            ((LinearLayout.LayoutParams)b.getLayoutParams()).topMargin = dp(8);
+        }
+        style(save, SEA, -1);
+        style(clear, -1, 0xffa63636);
+        style(connect, 0xff82e7cc, INK);
+        style(disconnect, -1, INK);
+        showPage(saved == null ? 0 : saved.getInt("page", 0));
+        save.setOnClickListener(v -> { try { store.save(input.getText().toString().trim()); input.setText(""); refresh(); render(); showPage(0); } catch (Exception e) { status.setText("Не удалось сохранить. Проверьте ссылку или доступность защищённого хранилища."); }});
         clear.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setMessage("Удалить профиль с телефона?").setNegativeButton("Отмена", null).setPositiveButton("Удалить", (d,w) -> { try { store.clear(); refresh(); } catch(Exception e) { status.setText("Не удалось удалить профиль"); }}).show());
         refresh();
+        render();
     }
     private void updateMtu() {
         int saved = PerepravaVpnService.savedMtu(this);
@@ -225,7 +367,8 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void refresh() {
-        try { String raw = store.load(); if (raw == null) {status.setText("Профиль не сохранён"); return;} Profile p = Profile.parse(raw); status.setText("Профиль сохранён\nСервер: " + p.host + ":" + p.port + "\nSNI: " + p.sni); }
+        hasProfile = false;
+        try { String raw = store.load(); if (raw == null) {status.setText("Профиль не сохранён"); return;} Profile p = Profile.parse(raw); hasProfile = true; status.setText("Профиль сохранён\nСервер: " + p.host + ":" + p.port + "\nSNI: " + p.sni); }
         catch(Exception e) { status.setText("Сохранённый профиль недоступен. Можно удалить и импортировать заново."); }
     }
     private void launchVPN() { startForegroundService(new Intent(this,PerepravaVpnService.class).setAction(PerepravaVpnService.START)); }
