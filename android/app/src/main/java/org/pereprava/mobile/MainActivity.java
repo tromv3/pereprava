@@ -16,9 +16,17 @@ public class MainActivity extends Activity {
     private ProfileStore store;
     private TextView status;
     private TextView vpnStatus;
+    private TextView comparison;
+    private Button mtu, compare;
     private static final int VPN_REQUEST = 100;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable monitor = new Runnable() { public void run() { if (vpnStatus != null) vpnStatus.setText(PerepravaVpnService.status()); handler.postDelayed(this, 800); } };
+    private final Runnable monitor = new Runnable() {
+        public void run() {
+            vpnStatus.setText(PerepravaVpnService.status());
+            updateMtu();
+            handler.postDelayed(this, 800);
+        }
+    };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
@@ -34,7 +42,7 @@ public class MainActivity extends Activity {
         status = new TextView(this); layout.addView(status);
         vpnStatus = new TextView(this); layout.addView(vpnStatus);
         Button connect = new Button(this); connect.setText("Пробное подключение VPN"); layout.addView(connect);
-        connect.setEnabled(AndroidCore.available());
+        connect.setEnabled(AndroidCore.packaged());
         if (!connect.isEnabled()) { TextView unavailable = new TextView(this); unavailable.setText("Мобильное ядро отсутствует или несовместимо. VPN недоступен."); layout.addView(unavailable); }
         connect.setOnClickListener(v -> {
             try { Profile.parse(store.load()); } catch (Exception e) { status.setText("Сначала сохраните профиль"); return; }
@@ -65,6 +73,42 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> { if (!isDestroyed()) { probeResult.setText(result); probe.setEnabled(true); } });
             }, "network-probe").start();
         });
+        Button internet = new Button(this); internet.setText("Проверить интернет через VPN"); layout.addView(internet);
+        internet.setOnClickListener(v -> {
+            internet.setEnabled(false);
+            internet.setText("Проверка 1.1.1.1 и gstatic…");
+            new Thread(() -> {
+                String message;
+                try { message = NetworkProbe.internet(getApplicationContext()).text; }
+                catch (RuntimeException e) { message = "Ошибка проверки сети. Повторите проверку."; }
+                String result = message;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    internet.setEnabled(true);
+                    internet.setText("Проверить интернет через VPN");
+                    new android.app.AlertDialog.Builder(this).setTitle("Проверка интернета через VPN")
+                        .setMessage(result).setPositiveButton("Закрыть", null).show();
+                });
+            }, "vpn-internet-check").start();
+        });
+        android.widget.CheckBox auto = new android.widget.CheckBox(this);
+        auto.setText("Автопроверка HTTPS (1.1.1.1 и gstatic) и однократное восстановление VPN");
+        android.content.SharedPreferences prefs = getSharedPreferences("diagnostics", MODE_PRIVATE);
+        auto.setChecked(prefs.getBoolean("auto", false));
+        auto.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean("auto", checked).apply());
+        layout.addView(auto);
+        Button bridge = new Button(this); bridge.setText("Мост и MTU"); layout.addView(bridge);
+        bridge.setOnClickListener(v -> chooseBridgeNetwork(bridge));
+        mtu = new Button(this);
+        mtu.setOnClickListener(v -> chooseMtu());
+        layout.addView(mtu);
+        compare = new Button(this);
+        compare.setOnClickListener(v -> compareMtu());
+        layout.addView(compare);
+        comparison = new TextView(this);
+        comparison.setTextIsSelectable(true);
+        layout.addView(comparison);
+        updateMtu();
         Button diagnostics = new Button(this); diagnostics.setText("Диагностика DNS и маршрутов"); layout.addView(diagnostics);
         diagnostics.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
             .setTitle("Активная сеть Android").setMessage(NetworkProbe.describe(this)).setPositiveButton("Закрыть", null).show());
@@ -75,6 +119,79 @@ public class MainActivity extends Activity {
         clear.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setMessage("Удалить профиль с телефона?").setNegativeButton("Отмена", null).setPositiveButton("Удалить", (d,w) -> { try { store.clear(); refresh(); } catch(Exception e) { status.setText("Не удалось удалить профиль"); }}).show());
         refresh();
     }
+    private void updateMtu() {
+        int saved = PerepravaVpnService.savedMtu(this);
+        PerepravaVpnService.Tunnel active = PerepravaVpnService.tunnel();
+        boolean testing = PerepravaVpnService.comparing;
+        mtu.setEnabled(!testing);
+        mtu.setText("MTU · " + saved + (active != null && active.mtu != saved ? " (сейчас " + active.mtu + ")" : ""));
+        compare.setEnabled(active != null);
+        compare.setText(testing ? "Остановить сравнение MTU" : "Сравнить MTU через VPN");
+        String text = PerepravaVpnService.comparison;
+        if (!text.contentEquals(comparison.getText())) comparison.setText(text);
+        comparison.setVisibility(text.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    private void chooseMtu() {
+        int[] options = MobileCoreConfig.mtuOptions();
+        String[] names = new String[options.length];
+        int selected = 0;
+        for (int i = 0; i < options.length; i++) {
+            names[i] = options[i] + (i == 0 ? " (по умолчанию)" : "");
+            if (options[i] == PerepravaVpnService.savedMtu(this)) selected = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("MTU при следующем подключении")
+            .setSingleChoiceItems(names, selected, (dialog, index) -> {
+                getSharedPreferences("diagnostics", MODE_PRIVATE).edit().putInt("mtu", options[index]).apply();
+                dialog.dismiss();
+                updateMtu();
+            }).setNegativeButton("Отмена", null).show();
+    }
+
+    private void compareMtu() {
+        Intent service = new Intent(this, PerepravaVpnService.class);
+        if (PerepravaVpnService.comparing) {
+            startService(service.setAction(PerepravaVpnService.CANCEL));
+            return;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Сравнить четыре значения MTU?")
+            .setMessage("VPN несколько раз сменит туннель. Открытые соединения могут оборваться. Для защиты от прямого трафика включите системную блокировку без VPN.\n\nПроверим 1.1.1.1 и www.gstatic.com и загрузим по 64 КиБ с speed.cloudflare.com для каждого MTU. Не переключайте сеть. В конце вернём исходный MTU.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Начать", (d,w) -> startService(service.setAction(PerepravaVpnService.COMPARE))).show();
+    }
+
+    private void chooseBridgeNetwork(Button button) {
+        java.util.ArrayList<BridgeProbe> choices;
+        try { choices = BridgeProbe.choices(this); }
+        catch (Exception e) { showBridge("Проверьте сохранённый профиль. Нужен IPv4-адрес моста."); return; }
+        if (choices.isEmpty()) { showBridge("Нет доступной сети. Включите Wi-Fi или мобильные данные."); return; }
+        String[] names = new String[choices.size()];
+        for (int i = 0; i < names.length; i++) names[i] = choices.get(i).title();
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Проверить мост напрямую, вне VPN, по TCP и ICMP через выбранную сеть?")
+            .setItems(names, (dialog, index) -> {
+                button.setEnabled(false);
+                button.setText("Проверка моста и MTU…");
+                new Thread(() -> {
+                    String message;
+                    try { message = choices.get(index).run(getApplicationContext()); }
+                    catch (RuntimeException e) { message = "Ошибка проверки моста. Повторите проверку."; }
+                    String result = message;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        button.setEnabled(true);
+                        button.setText("Мост и MTU");
+                        showBridge(result);
+                    });
+                }, "bridge-probe").start();
+            }).setNegativeButton("Отмена", null).show();
+    }
+
+    private void showBridge(String text) {
+        new android.app.AlertDialog.Builder(this).setTitle("Мост и MTU").setMessage(text)
+            .setPositiveButton("Закрыть", null).show();
+    }
+
     private void editExclusions() {
         SplitStore splitStore = new SplitStore(this);
         SplitRules existing = splitStore.load();

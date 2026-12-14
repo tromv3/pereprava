@@ -4,38 +4,99 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.PowerManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Message;
+import android.os.Messenger;
 import android.os.ParcelFileDescriptor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
+import android.os.RemoteException;
+import android.os.SystemClock;
 
 /** Experimental mobile service. Never establishes the adapter without a compatible core. */
 public final class PerepravaVpnService extends VpnService {
     static final String START = "org.pereprava.mobile.START";
     static final String STOP = "org.pereprava.mobile.STOP";
+    static final String COMPARE = "org.pereprava.mobile.COMPARE_MTU";
+    static final String CANCEL = "org.pereprava.mobile.CANCEL_MTU";
+    static int savedMtu(android.content.Context context) {
+        return context.getSharedPreferences("diagnostics", MODE_PRIVATE).getInt("mtu", MobileCoreConfig.MTU);
+    }
+    static volatile String comparison = "";
+    static volatile boolean comparing;
+    static final String TUN_ADDRESS = "172.19.0.1";
     private static volatile String status = "VPN не запущен";
     static String status() { return status; }
-    // libXray is process-global. Keep teardown and restart on the same queue,
-    // including when Android replaces the Service instance.
-    private static final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    // Identity changes on every new tunnel. Never expose the profile to diagnostics.
+    static final class Tunnel {
+        final SplitRules rules;
+        final String host;
+        final int port;
+        final int mtu;
+        Tunnel(SplitRules rules, Profile profile, int mtu) {
+            this.mtu = mtu;
+            this.rules = rules;
+            host = profile.host;
+            port = profile.port;
+        }
+    }
+    private static volatile Tunnel active;
+    static Tunnel tunnel() { return active; }
+    static SplitRules tunnelRules() {
+        Tunnel snapshot = active;
+        return snapshot == null ? null : snapshot.rules;
+    }
+    private static final HandlerThread thread = new HandlerThread("vpn-owner");
+    static { thread.start(); }
+    private final Handler worker = new Handler(thread.getLooper());
     private volatile boolean destroyed;
     private ParcelFileDescriptor tun;
-    private AndroidCore core;
-    private ScheduledFuture<?> healthCheck;
-    private Profile activeProfile;
-    private SplitRules activeSplit;
-    private int recoveryAttempts;
-    private long nextRecoveryAt;
+    private Binding current;
+    private String raw;
+    private SplitRules split;
+    private int attempts;
+    private int mtu;
+    private Trial trial;
+    private InternetRecovery recovery;
+    private final Runnable retry = this::bindCore;
     private static final String CHANNEL = "vpn";
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || destroyed) { stopSelf(); return START_NOT_STICKY; }
-        String action = intent.getAction();
-        if (STOP.equals(action)) { worker.execute(() -> { closeTunnel(); if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE); }); return START_NOT_STICKY; }
-        if (!START.equals(action)) { stopSelf(); return START_NOT_STICKY; }
+        if (destroyed) { stopSelf(); return START_NOT_STICKY; }
+        // A sticky restart has no intent. Reload the saved profile and recheck consent.
+        String action = intent == null ? START : intent.getAction();
+        if (COMPARE.equals(action) || CANCEL.equals(action)) {
+            worker.post(() -> {
+                if (destroyed) return;
+                if (tun == null) { if (raw == null) stopSelfResult(startId); return; }
+                if (CANCEL.equals(action)) {
+                    if (trial != null && !trial.restoring) trial.cancel("Проверка отменена.");
+                } else if (trial == null) {
+                    if (current == null || !current.running) {
+                        comparison = "Дождитесь запуска ядра.";
+                    } else if (split.ips.length != 0 || split.domains.length != 0) {
+                        comparison = "Для сравнения отключите исключения сайтов и IP и переподключитесь.";
+                    } else {
+                        trial = new Trial();
+                        comparing = true;
+                        trial.next();
+                    }
+                }
+            });
+            return START_STICKY;
+        }
+        if (STOP.equals(action)) { worker.post(() -> { closeTunnel(); if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE); }); return START_NOT_STICKY; }
+        // Android starts an always-on VPN with a package-scoped VpnService intent.
+        if (!START.equals(action) && !SERVICE_INTERFACE.equals(action)) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PerepravaVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -43,89 +104,389 @@ public final class PerepravaVpnService extends VpnService {
             .setContentText("Экспериментальная VPN-сессия").setSmallIcon(android.R.drawable.stat_sys_warning)
             .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).setOngoing(true).build();
         startForeground(1, notification);
-        worker.execute(this::connectTunnel);
-        return START_NOT_STICKY;
+        worker.post(this::connectTunnel);
+        return START_STICKY;
     }
 
     private void connectTunnel() {
-        if (destroyed || tun != null) return;
+        if (destroyed || raw != null) return;
         try {
             status = "Подготовка VPN";
-            String raw = new ProfileStore(this).load();
-            Profile profile = Profile.parse(raw);
-            SplitRules split = new SplitStore(this).load();
-            // Until bootstrap DNS is implemented, use an explicit IPv4 endpoint.
-            if (!Profile.isIPv4(profile.host)) throw new IllegalArgumentException("Numeric endpoint required");
-            if (VpnService.prepare(this) != null) throw new IllegalStateException("VPN permission missing");
-            AndroidCore candidate = new AndroidCore();
-            candidate.protectSockets(this);
-            if (destroyed) return;
-            Builder builder = new Builder().setSession("Переправа").setMtu(1500).addAddress("172.19.0.1", 30)
-                .addRoute("0.0.0.0", 0).addDnsServer("1.1.1.1").addDnsServer("8.8.8.8");
-            for (String pkg : split.packages) builder.addDisallowedApplication(pkg);
-            tun = builder.establish();
-            if (tun == null) throw new IllegalStateException("TUN unavailable");
-            core = candidate;
-            core.start(profile, tun.getFd(), split);
-            activeProfile = profile;
-            activeSplit = split;
-            recoveryAttempts = 0;
-            nextRecoveryAt = 0;
-            status = "Ядро запущено; доступность VPN не проверена";
-            healthCheck = worker.scheduleWithFixedDelay(this::checkCore, 2, 2, TimeUnit.SECONDS);
-        } catch (Exception | LinkageError e) {
-            closeTunnel(); status = "VPN не запущен: проверьте AAR, разрешение и IPv4 профиля"; stopSelf();
-        }
+            raw = new ProfileStore(this).load();
+            mtu = MobileCoreConfig.checkedMtu(savedMtu(this));
+            comparison = "";
+            split = new SplitStore(this).load();
+            if (!Profile.isIPv4(Profile.parse(raw).host) || VpnService.prepare(this) != null)
+                throw new IllegalStateException("Profile or VPN permission missing");
+            bindCore();
+        } catch (Exception e) { failStart(); }
     }
 
-    private void checkCore() {
-        if (destroyed || tun == null || core == null) return;
+    private void failStart() {
+        closeTunnel();
+        status = "VPN не запущен: проверьте AAR, разрешение и IPv4 профиля";
+        stopSelf();
+    }
+
+    private void bindCore() {
+        if (destroyed || raw == null || current != null) return;
+        Binding b = new Binding();
+        current = b;
         try {
-            if (core.running()) {
-                if (recoveryAttempts > 0) status = "Ядро восстановлено; проверьте связь";
-                recoveryAttempts = 0; nextRecoveryAt = 0; return;
+            // Cleanup runs on the owner queue and can finish after onDestroy.
+            b.bound = getApplicationContext().bindService(new Intent(this, XrayService.class), b, BIND_AUTO_CREATE);
+            if (!b.bound) { b.failed(); return; }
+            b.armTimeout();
+        } catch (RuntimeException e) { b.failed(); }
+    }
+
+    private void establishTunnel() throws Exception {
+        if (tun != null) return;
+        replaceTunnel(mtu);
+        recovery = new InternetRecovery();
+    }
+
+    private void replaceTunnel(int value) throws Exception {
+        Tunnel snapshot = new Tunnel(split, Profile.parse(raw), value);
+        Builder builder = new Builder().setSession("Переправа").setMtu(value).addAddress(TUN_ADDRESS, 30)
+            .addRoute("0.0.0.0", 0).addDnsServer("1.1.1.1").addDnsServer("8.8.8.8");
+        for (String pkg : split.packages) builder.addDisallowedApplication(pkg);
+        ParcelFileDescriptor replacement = builder.establish();
+        if (replacement == null) throw new IllegalStateException("TUN unavailable");
+        ParcelFileDescriptor previous = tun;
+        tun = replacement;
+        mtu = value;
+        active = snapshot;
+        if (previous != null) try { previous.close(); } catch (java.io.IOException ignored) {}
+    }
+
+    // The preference never changes during a trial. A sticky restart reloads it.
+    private final class Trial {
+        final int original = mtu;
+        final int[] order = MobileCoreConfig.mtuOptions();
+        final StringBuilder results = new StringBuilder();
+        int index;
+        boolean restoring;
+        java.util.concurrent.FutureTask<NetworkProbe.Report> probe;
+        final Runnable measure = this::measure;
+        final Runnable deadline = () -> cancel("Превышено время проверки.");
+
+        Trial() {
+            int i = 0;
+            for (int value : MobileCoreConfig.mtuOptions()) if (value != original) order[i++] = value;
+            order[i] = original;
+        }
+
+        void next() {
+            comparison = results + "Проверка " + (index + 1) + "/4 · MTU " + order[index];
+            switchTo(order[index]);
+        }
+
+        void switchTo(int value) {
+            worker.removeCallbacks(deadline);
+            worker.postDelayed(deadline, 30000);
+            try { replaceTunnel(value); }
+            catch (Exception e) { cancel("Не удалось создать туннель MTU " + value + "."); return; }
+            if (current != null) current.detach();
+            worker.removeCallbacks(retry);
+            status = "Запуск VPN с MTU " + value;
+            worker.postDelayed(retry, 500);
+        }
+
+        void ready() {
+            if (restoring) { finish("Восстановлен MTU " + original + "."); return; }
+            if (probe == null) worker.postDelayed(measure, 2000);
+        }
+
+        void measure() {
+            if (trial != this || destroyed || restoring) return;
+            if (current == null || !current.running) { cancel("Ядро не готово."); return; }
+            Tunnel snapshot = active;
+            probe = new java.util.concurrent.FutureTask<NetworkProbe.Report>(
+                    () -> NetworkProbe.compareMtu(getApplicationContext(), snapshot)) {
+                @Override protected void done() {
+                    worker.post(() -> {
+                        if (destroyed || trial != Trial.this || probe != this) return;
+                        probe = null;
+                        NetworkProbe.Report report;
+                        try { report = get(); }
+                        catch (Exception e) { Trial.this.cancel("Проверка прервана."); return; }
+                        results.append("MTU ").append(mtu).append(" · ").append(report.text).append("\n\n");
+                        if (++index == order.length) finish("Восстановлен MTU " + original + ".");
+                        else next();
+                    });
+                }
+            };
+            new Thread(probe, "mtu-check").start();
+        }
+
+        void cancel(String reason) {
+            clear();
+            if (restoring) {
+                finish("Проверьте подключение и MTU. " + reason);
+                return;
             }
-        } catch (Exception | LinkageError ignored) {
-            // An unknown state must not trigger a second native instance.
-            status = "Не удалось проверить состояние ядра; туннель оставлен";
-            return;
+            results.append(reason).append("\n");
+            if (mtu == original) { finish("MTU " + original + "."); return; }
+            restoring = true;
+            comparison = results + "Возврат к MTU " + original;
+            switchTo(original);
         }
-        if (recoveryAttempts >= 3 || activeProfile == null || activeSplit == null) {
-            status = "Сбой ядра VPN. Туннель оставлен до отключения; связь не гарантирована";
-            cancelHealthCheck(); return;
+
+        void clear() {
+            worker.removeCallbacks(deadline);
+            worker.removeCallbacks(measure);
+            if (probe != null) { probe.cancel(true); probe = null; }
         }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now < nextRecoveryAt) return;
-        recoveryAttempts++;
-        nextRecoveryAt = now + (2000L << recoveryAttempts);
-        status = "Восстановление ядра VPN: " + recoveryAttempts + "/3";
-        try {
-            // Reuse the existing TUN and its exclusions; do not tear down routes.
-            core.start(activeProfile, tun.getFd(), activeSplit);
-            status = "Ядро восстановлено; проверьте связь";
-        } catch (Exception | LinkageError ignored) {
-            status = "Попытка восстановления не удалась; туннель оставлен";
+
+        void finish(String message) {
+            clear();
+            comparison = results + message;
+            trial = null;
+            comparing = false;
         }
     }
 
-    private void cancelHealthCheck() {
-        if (healthCheck != null) { healthCheck.cancel(false); healthCheck = null; }
+    // One binding per attempt. Late callbacks from a previous connection cannot
+    // restart a stopped tunnel or consume another session's recovery budget.
+    private final class Binding implements ServiceConnection {
+        boolean bound, running;
+        long runningSince;
+        Messenger remote;
+        int childPid;
+        Network physical;
+        long nextCheck;
+        boolean monitoring;
+        ConnectivityManager.NetworkCallback listener;
+        final java.util.Set<Network> networks = new java.util.LinkedHashSet<>();
+        java.util.concurrent.FutureTask<NetworkProbe.Report> pending;
+        final Runnable timeout = this::timedOut;
+        final Messenger replies = new Messenger(new Handler(thread.getLooper(), this::receive));
+
+        void armTimeout() {
+            worker.removeCallbacks(timeout);
+            worker.postDelayed(timeout, 15000);
+        }
+
+        void timedOut() {
+            if (destroyed || current != this) return;
+            // A stopped process cannot run its own onUnbind or shutdown timer.
+            // Only target the private peer of this still-live Binder connection.
+            if (childPid > 0 && childPid != android.os.Process.myPid()
+                    && remote != null && remote.getBinder().isBinderAlive()) {
+                android.os.Process.killProcess(childPid);
+            }
+            failed();
+        }
+
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            worker.post(() -> {
+                if (destroyed || current != this || remote != null) return;
+                remote = new Messenger(binder);
+                Message prepare = Message.obtain(null, XrayService.PREPARE);
+                prepare.replyTo = replies;
+                try { remote.send(prepare); }
+                catch (RemoteException e) { failed(); }
+            });
+        }
+        @Override public void onServiceDisconnected(ComponentName name) { worker.post(this::failed); }
+        @Override public void onBindingDied(ComponentName name) { worker.post(this::failed); }
+        @Override public void onNullBinding(ComponentName name) { worker.post(this::failed); }
+
+        boolean receive(Message m) {
+            if (destroyed || current != this || m.sendingUid != android.os.Process.myUid()) return true;
+            if (m.what == XrayService.ATTACHED && childPid == 0) childPid = m.arg1;
+            if (childPid <= 0 || m.arg1 != childPid) return true;
+            armTimeout();
+            switch (m.what) {
+                case XrayService.READY:
+                    try {
+                        establishTunnel();
+                        Message start = Message.obtain(null, XrayService.START, tun);
+                        start.getData().putString("profile", raw);
+                        start.getData().putInt("mtu", mtu);
+                        start.getData().putString("sites", split.sitesText());
+                        start.getData().putString("apps", split.appsText());
+                        remote.send(start);
+                    } catch (Exception e) { failed(); }
+                    break;
+                case XrayService.RUNNING:
+                    if (!running) {
+                        running = true;
+                        runningSince = SystemClock.uptimeMillis();
+                        if (trial != null) trial.ready();
+                        status = attempts > 0 ? "Ядро восстановлено; проверьте связь"
+                            : "Ядро запущено. Доступ в интернет проверяется отдельно.";
+                    } else if (SystemClock.uptimeMillis() - runningSince >= 60000) {
+                        // Require a fresh positive check, even if the worker froze
+                        // just before the minute elapsed.
+                        attempts = 0;
+                    }
+                    if (trial == null) checkInternet();
+                    break;
+                case XrayService.UNKNOWN:
+                    cancelCheck();
+                    running = false;
+                    status = "Не удалось проверить состояние ядра; туннель оставлен";
+                    if (trial != null) trial.cancel("Состояние ядра неизвестно.");
+                    break;
+                case XrayService.FAILED: failed(); break;
+            }
+            return true;
+        }
+
+        boolean enabled() {
+            return getSharedPreferences("diagnostics", MODE_PRIVATE).getBoolean("auto", false);
+        }
+
+        // The VPN itself may stay VALIDATED while offline. Observe physical
+        // networks without requesting one or polling ConnectivityManager.
+        void observeNetworks() {
+            NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED).build();
+            ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network n) {
+                    if (listener == this && networks.add(n)) resetCheck();
+                }
+                @Override public void onLost(Network n) {
+                    if (listener == this && networks.remove(n)) resetCheck();
+                }
+            };
+            getSystemService(ConnectivityManager.class).registerNetworkCallback(request, callback, worker);
+            listener = callback;
+        }
+
+        Network availableNetwork() {
+            if (networks.isEmpty() || getSystemService(PowerManager.class).isDeviceIdleMode()) return null;
+            return networks.iterator().next();
+        }
+
+        void checkInternet() {
+            if (!enabled()) {
+                if (monitoring) {
+                    cancelCheck();
+                    status = "Ядро запущено. Автопроверка выключена.";
+                }
+                return;
+            }
+            monitoring = true;
+            if (split.ips.length != 0 || split.domains.length != 0) {
+                status = "Ядро запущено. Автопроверка приостановлена из-за исключений сайтов или IP.";
+                return;
+            }
+            if (listener == null) {
+                try { observeNetworks(); }
+                catch (RuntimeException e) {
+                    status = "Автопроверка недоступна. Проверьте связь вручную.";
+                    return;
+                }
+            }
+            Network network = availableNetwork();
+            if (network == null || !network.equals(physical)) {
+                resetCheck();
+                physical = network;
+                status = network == null ? "Ядро запущено. Ожидание сети или выхода из Doze."
+                        : "Сеть доступна. Подготовка проверки HTTPS…";
+                nextCheck = SystemClock.uptimeMillis() + 4000;
+                return;
+            }
+            if (pending != null || SystemClock.uptimeMillis() < nextCheck) return;
+            status = "Ядро запущено. Проверка HTTPS…";
+            pending = new java.util.concurrent.FutureTask<NetworkProbe.Report>(
+                    () -> NetworkProbe.internet(getApplicationContext())) {
+                @Override protected void done() {
+                    worker.post(() -> {
+                        if (current != Binding.this || pending != this || destroyed) return;
+                        pending = null;
+                        if (!enabled() || !network.equals(availableNetwork())) {
+                            checkInternet();
+                            return;
+                        }
+                        try { applyResult(get().passed); }
+                        catch (java.util.concurrent.ExecutionException | InterruptedException e) { applyResult(-1); }
+                    });
+                }
+            };
+            new Thread(pending, "vpn-auto-check").start();
+        }
+
+        void applyResult(int passed) {
+            if (recovery.record(passed) && attempts < 3) {
+                failed();
+                return;
+            }
+            boolean retrySoon = passed == 0 && !recovery.used();
+            nextCheck = SystemClock.uptimeMillis() + (retrySoon ? 15000 : 60000);
+            if (passed == 2) status = "Интернет через VPN доступен (HTTPS 2/2).";
+            else if (passed == 1) status = "Через VPN доступен один из двух адресов.";
+            else if (passed < 0) status = "Автопроверка пропущена. Ядро запущено.";
+            else status = retrySoon ? "Нет ответа по HTTPS. Проверка " + recovery.failures() + "/3."
+                    : "Нет ответа по HTTPS. Лимит восстановления исчерпан. Проверьте подключение.";
+        }
+
+        void cancelCheck() {
+            if (listener != null) {
+                getSystemService(ConnectivityManager.class).unregisterNetworkCallback(listener);
+                listener = null;
+                networks.clear();
+            }
+            monitoring = false;
+            resetCheck();
+        }
+
+        void resetCheck() {
+            if (pending != null) { pending.cancel(true); pending = null; }
+            physical = null;
+            if (recovery != null) recovery.resetSeries();
+        }
+
+        void failed() {
+            if (destroyed || current != this) return;
+            if (tun == null) { failStart(); return; }
+            detach();
+            if (trial != null) {
+                trial.cancel("Сбой ядра при MTU " + mtu + ".");
+                if (trial != null) return;
+            }
+            if (attempts >= 3) {
+                status = "Сбой ядра VPN. Туннель оставлен до отключения; связь не гарантирована";
+                return;
+            }
+            status = "Восстановление ядра VPN: " + (++attempts) + "/3";
+            worker.postDelayed(retry, 1000L << (attempts - 1));
+        }
+
+        void detach() {
+            cancelCheck();
+            current = null;
+            worker.removeCallbacks(timeout);
+            if (bound) getApplicationContext().unbindService(this);
+        }
     }
 
     private void closeTunnel() {
-        cancelHealthCheck();
-        activeProfile = null; activeSplit = null; recoveryAttempts = 0; nextRecoveryAt = 0;
-        if (core == null && tun == null && status.startsWith("VPN не запущен:")) return;
-        boolean failed = false;
-        if (core != null) { try { core.stop(); } catch (Exception | LinkageError e) { failed = true; } finally { core = null; } }
-        if (tun != null) { try { tun.close(); } catch (Exception e) { failed = true; } finally { tun = null; } }
-        status = failed ? "Ошибка остановки ядра; защита VPN не подтверждена" : "VPN не запущен";
+        if (trial != null) trial.finish("VPN отключён. Настройка MTU сохранена.");
+        if (tunnelRules() == split) active = null;
+        worker.removeCallbacks(retry);
+        if (current != null) current.detach();
+        raw = null;
+        split = null;
+        attempts = 0;
+        if (tun == null && status.startsWith("VPN не запущен:")) return;
+        status = "VPN не запущен";
+        if (tun != null) {
+            try { tun.close(); }
+            catch (java.io.IOException e) { status = "Ошибка закрытия VPN"; }
+            tun = null;
+        }
     }
 
-    @Override public void onRevoke() { if (!destroyed) worker.execute(() -> { closeTunnel(); stopSelf(); }); }
+    @Override public void onRevoke() { if (!destroyed) worker.post(() -> { closeTunnel(); stopSelf(); }); }
     @Override public void onDestroy() {
         destroyed = true;
-        worker.execute(this::closeTunnel);
+        worker.post(this::closeTunnel);
         super.onDestroy();
     }
 }

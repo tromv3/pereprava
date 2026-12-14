@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Platform,
     [Parameter(Mandatory=$true)][string]$BuildTools,
     [string]$CoreAar,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [switch]$DeviceBuild
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -56,11 +57,15 @@ Run "$tools/d8.bat" (@('--min-api','26','--lib',$androidJar,'--output',$dex) + $
 # Gradle normally inserts the namespace and SDK levels into the manifest.
 [xml]$manifest = Get-Content "$root/app/src/main/AndroidManifest.xml" -Raw -Encoding UTF8
 $manifest.DocumentElement.SetAttribute('package','org.pereprava.mobile')
+$alwaysOn = $manifest.SelectSingleNode("//meta-data[@*[local-name()='name']='android.net.VpnService.SUPPORTS_ALWAYS_ON']")
+$alwaysOn.SetAttribute('value','http://schemas.android.com/apk/res/android',([bool]$CoreAar).ToString().ToLowerInvariant()) | Out-Null
 if ($CoreAar) { $manifest.manifest.application.SetAttribute('extractNativeLibs','http://schemas.android.com/apk/res/android','true') }
 $manifest.Save("$run/AndroidManifest.xml")
 $version = if ($CoreAar) { '0.2.0-core-preview' } else { '0.1.0-profile-preview' }
 $code = if ($CoreAar) { '2' } else { '1' }
-Run "$tools/aapt2.exe" @('link','-I',$androidJar,'--manifest',"$run/AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35','--version-code',$code,'--version-name',$version,'--debug-mode','-o',"$run/unsigned.apk")
+$linkArgs = @('link','-I',$androidJar,'--manifest',"$run/AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35','--version-code',$code,'--version-name',$version,'-o',"$run/unsigned.apk")
+if (!$DeviceBuild) { $linkArgs += '--debug-mode' }
+Run "$tools/aapt2.exe" $linkArgs
 foreach ($file in Get-ChildItem $dex -Filter 'classes*.dex') {
     Run "$Jdk/bin/jar.exe" @('uf',"$run/unsigned.apk",'-C',$dex,$file.Name)
 }
@@ -73,4 +78,4 @@ if (-not (Test-Path -LiteralPath $key)) {
 $apk = Join-Path $out $(if ($CoreAar) { 'pereprava-core-preview.apk' } else { 'pereprava-profile-preview.apk' })
 Run "$tools/apksigner.bat" @('sign','--ks',$key,'--ks-key-alias','preview','--ks-pass','pass:android','--key-pass','pass:android','--out',$apk,"$run/aligned.apk")
 Run "$tools/apksigner.bat" @('verify','--verbose',$apk)
-Write-Output "Debug APK ($version): $apk"
+Write-Output "Preview APK ($version): $apk"

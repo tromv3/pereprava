@@ -36,8 +36,13 @@ final class AndroidCore {
         }
     }
 
-    static boolean available() {
-        try { new AndroidCore(); return true; } catch (Exception | LinkageError e) { return false; }
+    // UI hint only. Loading the native library and checking its API belong in :xray.
+    static boolean packaged() {
+        for (String name : new String[]{"libXray.LibXray", "libxray.LibXray"}) {
+            try { Class.forName(name, false, AndroidCore.class.getClassLoader()); return true; }
+            catch (ClassNotFoundException | LinkageError ignored) {}
+        }
+        return false;
     }
 
     void protectSockets(VpnService service) throws Exception {
@@ -70,8 +75,8 @@ final class AndroidCore {
         return state.getBoolean("running");
     }
 
-    void start(Profile profile, int fd, SplitRules split) throws Exception {
-        request(MobileCoreConfig.startRequest(profile, fd, split));
+    void start(Profile profile, int fd, SplitRules split, int mtu) throws Exception {
+        request(MobileCoreConfig.startRequest(profile, fd, split, mtu));
         if (!running()) throw new IllegalStateException("Mobile core did not start");
     }
     void stop() throws Exception { request(MobileCoreConfig.stopRequest()); }
