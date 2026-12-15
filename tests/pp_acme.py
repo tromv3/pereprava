@@ -45,6 +45,8 @@ class Fixture(BaseHTTPRequestHandler):
             body = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Replay-Nonce",secrets.token_urlsafe(24))
+        if self.path == "/challenge":
+            self.send_header("Link", '<'+base+'/auth>;rel="up"')
         self.send_header("Content-Type","application/pem-certificate-chain" if pem else "application/json")
         if location:
             self.send_header("Location",base+location)

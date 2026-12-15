@@ -24,7 +24,7 @@ async function main(){
    const formatBytes=n=>String(n);
    const ListUsers=async()=>[{name:'alice',link:'fixture',total:0}];
    const InstallSubscriptions=async(id,domain,port,fw)=>{
-     if(domain!=='profiles.example.org'||port!==8443||!fw)throw Error('wrong settings');
+     if(domain!==window.expectedHost||port!==8443||!fw)throw Error('wrong settings');
      current={installed:true,active:true,reachable:true,expires:'Jan 15 2028 11:00:00 GMT',base:'https://'+domain+':8443',host:server.host,users:{}};
    };
    const ClipboardSetText=async link=>window.copied=link;
@@ -38,11 +38,23 @@ async function main(){
      }
      return current;
    };
-   const feeds=subscriptionsPanel(server,{},false);
-   document.querySelector('main').append(usersPanel(server,{},feeds),feeds.panel);
+   window.mount=(host)=>{
+     current={installed:false};
+     window.expectedHost=host;
+     const feeds=subscriptionsPanel(server,{public_ip:'1.1.1.1'},false);
+     document.querySelector('main').replaceChildren(usersPanel(server,{},feeds),feeds.panel);
+   };
+   window.mount('1.1.1.1');
    `
   ].join('\n')});
   const click=name=>page.getByRole('button',{name,exact:true}).click();
+  assert.ok(await page.getByLabel('По IP без домена').isChecked());
+  assert.equal(await page.getByPlaceholder('Публичный IPv4').inputValue(),'1.1.1.1');
+  await click('Установить и настроить HTTPS');
+  await click('Установить');
+  await page.getByText('https://1.1.1.1:8443').waitFor();
+  await page.evaluate(()=>window.mount('profiles.example.org'));
+  await page.getByLabel('По домену').check();
   await page.getByPlaceholder('profiles.example.org').fill('profiles.example.org');
   await click('Установить и настроить HTTPS');
   await click('Установить');
@@ -65,7 +77,7 @@ async function main(){
   await page.getByText('Подписка отозвана.').waitFor();
   assert.equal(await page.locator('.pp-entry').count(),0);
   assert.deepEqual(errors,[]);
-  console.log('PASS: setup, user card, QR, copy, reissue and revoke');
+  console.log('PASS: IP default, domain setup, user card, QR, copy, reissue and revoke');
  } finally {await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

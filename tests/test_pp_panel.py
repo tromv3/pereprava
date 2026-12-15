@@ -168,11 +168,66 @@ class Panel(unittest.TestCase):
             self.assertEqual([x.args for x in fw.call_args_list],[(80,True),(80,False)])
 
     def test_bad_inputs(self):
-        for domain in ['x', 'bad;host.example', '-test.org', '127.0.0.1']:
+        for domain in ['x', 'bad;host.example', '-test.org', '127.0.0.1','10.0.0.1','192.0.2.1',
+                       '100.64.1.1','0.0.0.0','224.0.0.1','::1','1.2.3.999','169.254.1.1']:
             with self.assertRaises(pp.Failure):
                 pp.preflight(domain,8443)
         with self.assertRaises(pp.Failure):
             pp.public_path({'Source':'https://example.org/../../private/config.json'})
+
+    def test_ip_no_dns(self):
+        with patch.object(pp.Path,'is_dir',return_value=True), patch.object(pp,'run') as cmd, \
+                patch.object(pp.socket,'socket'), patch.object(pp.socket,'getaddrinfo',side_effect=AssertionError):
+            cmd.return_value.stdout=b'systemd 255'
+            pp.preflight('1.1.1.1',8443)
+
+    def test_ip_and_domain_args(self):
+        self.assertIn('-d',pp.certbot_args(self.cfg,False))
+        self.assertNotIn('shortlived',pp.certbot_args(self.cfg,True))
+        self.cfg.update(domain='1.1.1.1',certbot='/opt/test/bin/certbot')
+        for renew in [False, True]:
+            args=pp.certbot_args(self.cfg,renew)
+            self.assertEqual(args[0],self.cfg['certbot'])
+            self.assertIn('shortlived',args)
+            self.assertNotIn('-d',args)
+            if not renew:
+                self.assertEqual(args[args.index('--ip-address')+1],'1.1.1.1')
+            else:
+                self.assertIn('--no-random-sleep-on-renew',args)
+
+    def test_certbot_versions(self):
+        with patch.object(pp,'run') as cmd:
+            for version,ok in [('2.9.0',False),('5.3.0',False),('5.4.0',True),('5.11.0',True)]:
+                cmd.return_value=subprocess.CompletedProcess([],0,('certbot '+version).encode(),b'')
+                self.assertEqual(pp.certbot_supports_ip('certbot'),ok)
+
+    def test_isolated_certbot(self):
+        with patch.object(pp.shutil,'which',return_value='/usr/bin/certbot'), \
+                patch.object(pp,'certbot_supports_ip',side_effect=[False,True]), \
+                patch.object(pp.sys,'version_info',(3,11)), patch.object(pp,'run') as cmd:
+            self.assertTrue(pp.prepare_certbot(True).endswith('certbot'))
+            self.assertTrue(any('venv' in call.args for call in cmd.call_args_list))
+            self.assertTrue(any('certbot>=5.4,<6' in call.args for call in cmd.call_args_list))
+
+    def test_reload_retry_and_warning(self):
+        live=pp.ACME/'live/pp/fullchain.pem'
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b'old')
+        self.cfg['domain']='1.1.1.1'
+        def renewed(*args,**kwargs):
+            if args[0]=='systemctl':
+                raise pp.Failure('reload failed')
+            live.write_bytes(b'new')
+            return subprocess.CompletedProcess(args,0)
+        with patch.object(pp,'run',side_effect=renewed), self.assertRaises(pp.Failure):
+            pp.renew_certificate(self.cfg)
+        record=pp.ROOT/'private/renewal.json'
+        self.assertFalse(pp.load(record)['ok'])
+        with patch.object(pp,'run') as cmd:
+            cmd.return_value.returncode=0
+            pp.renew_certificate(self.cfg)
+            cmd.assert_called_with('systemctl','restart',pp.WEB)
+        self.assertTrue(pp.load(record)['ok'])
 
     def test_renewal(self):
         live=pp.ACME/'live/pp/fullchain.pem'

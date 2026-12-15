@@ -632,19 +632,38 @@ function subscriptionsPanel(server, st, updateHost) {
   }
 
   function setup() {
+    const ipv4 = value => /^\d{1,3}(\.\d{1,3}){3}$/.test(value) &&
+      value.split('.').every(part=>Number(part)<=255 && String(Number(part))===part);
+    const suggested = [st.public_ip,server.host,server.clientHost].find(ipv4) || '';
+    const address = h('input',{value:suggested, placeholder:'Публичный IPv4',inputmode:'decimal',autocomplete:'off'});
     const domain = h('input', {placeholder:'profiles.example.org', autocomplete:'off',spellcheck:'false'});
+    const ipMode = h('input',{type:'radio',name:'pp-mode',checked:true,style:'width:auto'});
+    const dnsMode = h('input',{type:'radio',name:'pp-mode',style:'width:auto'});
+    const ipField = h('label',{},'Публичный IPv4 сервера',address);
+    const dnsField = h('label',{},'Домен HTTPS',domain);
+    const hint = h('p',{class:'hint'});
+    const setMode = () => {
+      ipField.hidden = !ipMode.checked;
+      dnsField.hidden = ipMode.checked;
+      hint.textContent = ipMode.checked
+        ? 'Проверьте адрес входа на VPS. Сертификат на IP действует около 6 дней. Продление автоматическое. При смене IP потребуется новая ссылка.'
+        : 'Укажите домен с DNS-записью на этот VPS. При смене IP можно сохранить адрес подписки.';
+      message.replaceChildren();
+    };
+    ipMode.onchange = dnsMode.onchange = setMode;
+    setMode();
     const port = h('input', {type:'number',min:1024,max:65535,value:8443});
     const ufw = h('input',{type:'checkbox',checked:true,style:'width:auto'});
     const install = h('button', {class:'primary'}, 'Установить и настроить HTTPS');
     install.onclick = async () => {
-      const host = domain.value.trim(), number = Number(port.value);
-      if (!host || !port.checkValidity() || !number) {
-        message.textContent = 'Укажите домен и порт HTTPS от 1024 до 65535.';
+      const host = (ipMode.checked ? address : domain).value.trim(), number = Number(port.value);
+      if (!host || ipv4(host)!==ipMode.checked || !port.checkValidity() || !number) {
+        message.textContent = 'Укажите ' + (ipMode.checked?'публичный IPv4':'домен') + ' и порт HTTPS от 1024 до 65535.';
         return;
       }
       if (!await confirmDialog('Установить сервис подписок?',
         'На ' + server.name + ' будут установлены издатель, службы systemd и Certbot. Вы соглашаетесь с условиями Let’s Encrypt для выпуска сертификата на ' + host + '. ' +
-        (ufw.checked ? 'В активном UFW разрешим TCP ' + number + ' и временно TCP 80 для проверки домена.' : 'Правила UFW останутся прежними.'), 'Установить')) return;
+        (ufw.checked ? 'В активном UFW разрешим TCP ' + number + ' и временно TCP 80 для проверки адреса.' : 'Правила UFW останутся прежними.'), 'Установить')) return;
       await run('Загружаем издатель и проверяем HTTPS. Установка может занять несколько минут…',async()=>{
         await InstallSubscriptions(server.id,host,number,ufw.checked);
         await refresh();
@@ -652,9 +671,11 @@ function subscriptionsPanel(server, st, updateHost) {
       });
     };
     return h('div',{},
-      h('p',{class:'hint'},'Укажите домен с DNS-записью на этот VPS. Для сертификата нужен свободный TCP 80, для подписок — отдельный порт. Разрешите оба порта в панели хостинга.'),
+      h('div',{class:'row'},h('label',{},ipMode,' По IP без домена'),h('label',{},dnsMode,' По домену')),
+      hint,
       h('div',{class:'pp-setup'},
-        h('label',{},'Домен HTTPS',domain),h('label',{},'Порт',port)),
+        ipField,dnsField,h('label',{},'Порт',port)),
+      h('p',{class:'hint'},'Для выпуска и продления нужен свободный TCP 80, для подписок — отдельный порт. Разрешите оба порта в панели хостинга.'),
       h('label',{class:'pp-check'},ufw,' Настроить активный UFW автоматически'),
       install);
   }
@@ -709,9 +730,16 @@ function subscriptionsPanel(server, st, updateHost) {
     }
     const names = Object.keys(current.users);
     const healthy = current.active && current.expires && current.reachable;
+    const expiresSoon = current.expires && Date.parse(current.expires) < Date.now()+86400000;
+    const renewalError = current.renewal?.ok === false;
     const controls = h('div',{class:'row'},
       h('button',{onclick:()=>run('Обновляем…',()=>refresh('sync'))},'Опубликовать изменения'),
       h('button',{onclick:()=>run('Проверяем…',()=>refresh())},'Проверить HTTPS'),
+      current.ipMode !== undefined && h('button',{onclick:()=>run('Проверяем продление сертификата…',async()=>{
+        await call('renew');
+        await refresh();
+        return 'Проверка завершена. Certbot продлевает сертификат при необходимости.';
+      })},'Проверить продление'),
       !current.active && h('button',{onclick:()=>run('Запускаем…',()=>refresh('restart'))},'Перезапустить службы'),
       (st.mode==='exit' || st.bridge_user) && h('button',{onclick:()=>manage('@exit')},'Подписка выхода'),
       h('button',{class:'danger',onclick:removeService},'Удалить сервис…'));
@@ -719,7 +747,11 @@ function subscriptionsPanel(server, st, updateHost) {
       h('div',{class:'pp-summary'},h('strong',{class:healthy?'ok':'fail'},healthy?'HTTPS доступен':!current.active?'Служба остановлена':'Проверьте доступность HTTPS'),h('span',{},current.base)),
       h('p',{class:'hint'},'Сертификат до ' + (current.expires?new Date(current.expires).toLocaleDateString('ru-RU'):'—') +
         ' · Вход ' + current.host + ' · Последняя проверка ' + (current.checked?new Date(current.checked*1000).toLocaleString('ru-RU'):'ожидается')),
-      !healthy && h('p',{class:'hint'},'Проверьте DNS и доступность порта сайта с этого компьютера.'),
+      current.ipMode !== undefined && h('p',{class:'hint'},(current.ipMode?'Сертификат на IP':'Сертификат на домен')+
+        ' · Автопродление каждые 12 часов · Проверка ' + (current.renewal?new Date(current.renewal.time*1000).toLocaleString('ru-RU'):'ожидается')),
+      (renewalError || expiresSoon) && h('p',{class:'fail'},(renewalError?'Ошибка автопродления. ':'')+
+        (expiresSoon?'До истечения сертификата меньше суток. ':'')+'Проверьте доступность TCP 80 и повторите проверку продления.'),
+      !healthy && h('p',{class:'hint'},current.ipMode?'Проверьте IP сервера и доступность порта HTTPS.':'Проверьте DNS и доступность порта сайта с этого компьютера.'),
       current.host !== (server.clientHost || server.host) && h('button',{onclick:()=>run('Меняем адрес…',()=>refresh('host'))},'Применить адрес из настроек'),
       h('p',{class:'hint'},'Публикация раз в минуту. Для выдачи новой ссылки выберите «Подписка» в строке пользователя.'),
       ...names.map(name=>h('div',{class:'pp-entry'},

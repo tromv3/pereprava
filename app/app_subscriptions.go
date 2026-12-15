@@ -42,7 +42,7 @@ func subscriptionBinary(machine string) ([]byte, error) {
 
 func subscriptionArgs(action, user string) error {
 	switch action {
-	case "status", "sync", "restart", "host", "uninstall":
+	case "status", "sync", "restart", "host", "uninstall", "renew":
 		if user == "" {
 			return nil
 		}
@@ -80,6 +80,26 @@ func (a *App) runPanel(c *conn, cmd string) (map[string]any, error) {
 	return response, nil
 }
 
+func subscriptionAddress(host string) bool {
+	if !validClientHost(host) {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return true
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, block := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4"} {
+		_, network, _ := net.ParseCIDR(block)
+		if network.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) InstallSubscriptions(id, domain string, port int, firewall bool) (map[string]any, error) {
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	srv, err := a.store.Get(id)
@@ -87,8 +107,8 @@ func (a *App) InstallSubscriptions(id, domain string, port int, firewall bool) (
 		return nil, err
 	}
 	host := clientHost(srv)
-	if !validClientHost(host) || !validClientHost(domain) || net.ParseIP(domain) != nil {
-		return nil, errors.New("укажите домен HTTPS и корректный адрес входа в настройках сервера")
+	if !validClientHost(host) || !subscriptionAddress(domain) {
+		return nil, errors.New("проверьте публичный IPv4 или домен HTTPS и адрес входа в настройках сервера")
 	}
 	if port < 1024 || port > 65535 || port == srv.Port || srv.Port == 80 {
 		return nil, errors.New("выберите порт от 1024 до 65535. Порты HTTPS и 80 не должны совпадать с SSH")
@@ -163,7 +183,7 @@ func (a *App) SubscriptionPanel(id, action, user string) (map[string]any, error)
 func verifySubscriptionEndpoint(base string) bool {
 	address := strings.TrimPrefix(base, "https://")
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || !validClientHost(host) || net.ParseIP(host) != nil {
+	if err != nil || !subscriptionAddress(host) {
 		return false
 	}
 	n, err := strconv.Atoi(port)
