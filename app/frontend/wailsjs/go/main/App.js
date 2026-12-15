@@ -106,6 +106,10 @@ export function Install(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['Install'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function InstallSubscriptions(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['InstallSubscriptions'](arg1, arg2, arg3, arg4);
+}
+
 export function InterfaceConfirm(arg1, arg2) {
   return window['go']['main']['App']['InterfaceConfirm'](arg1, arg2);
 }
@@ -208,6 +212,10 @@ export function SetUserLimit(arg1, arg2, arg3, arg4) {
 
 export function Status(arg1) {
   return window['go']['main']['App']['Status'](arg1);
+}
+
+export function SubscriptionPanel(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SubscriptionPanel'](arg1, arg2, arg3);
 }
 
 export function TrustServer(arg1, arg2) {

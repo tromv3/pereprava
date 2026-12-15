@@ -1,5 +1,6 @@
 import './style.css';
 import {
+  InstallSubscriptions, SubscriptionPanel,
   AddDirect, AddExit, AddUser, AllowBridgeOnExit, BackupServer, ChooseBackupOpen, ChooseBackupSave, AutoExit, ChangeBuiltin, CheckExits, CheckReach, CheckSNI, DeleteServer, ExitLink, Health, Install, ListBuiltin, ListExits,
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
@@ -397,7 +398,7 @@ function openForm(server) {
         passphrase: f.passphrase.value, sudoPassword: f.sudo.value,
       });
       await refreshServers();
-      openServer(saved.id);
+      openServer(saved.id, !!server && (server.clientHost || server.host) !== (saved.clientHost || saved.host));
     } catch (e) {
       errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
     }
@@ -430,7 +431,7 @@ function goHome() {
   renderEmpty();
 }
 
-async function openServer(id) {
+async function openServer(id, updateHost = false) {
   state.view = 'server';
   state.selected = id;
   const server = state.servers.find((s) => s.id === id);
@@ -448,7 +449,7 @@ async function openServer(id) {
   try {
     const st = await withHost(id, () => Status(id));
     if (state.selected !== id || state.view !== 'server') return;
-    renderServerBody(body, server, st);
+    renderServerBody(body, server, st, updateHost);
   } catch (e) {
     if (state.selected !== id || state.view !== 'server') return;
     body.replaceChildren(h('div', { class: 'error' }, msg(e)));
@@ -602,12 +603,144 @@ function networkPanel(network, server, binding, st) {
       network.policy_rules.map(r => stat(`${r.family} · ${r.priority ?? '—'}`, `из ${r.src || 'all'} в ${r.dst || 'all'} · ${r.table ?? r.action ?? '—'}${r.iif ? ` · вход ${r.iif}` : ''}${r.oif ? ` · выход ${r.oif}` : ''}${r.fwmark ? ` · метка ${r.fwmark}` : ''}`)), actions, plan);
 }
 
-function renderServerBody(body, server, st) {
+function subscriptionsPanel(server, st, updateHost) {
+  const panel = h('section', { class: 'panel pp-panel' });
+  const title = h('h3', {}, 'Подписки');
+  const content = h('div');
+  const message = h('div', { role:'status', 'aria-live':'polite' });
+  panel.append(title, content, message);
+  let current = null, busy = false;
+  const call = (action, user = '') => SubscriptionPanel(server.id, action, user);
+  const known = (name) => Object.hasOwn(current?.users || {}, name);
+  const caption = name => name === '@exit' ? 'Выходная нода' : name;
+  const refresh = async (action = 'status') => {
+    current = await call(action);
+    draw();
+  };
+  async function run(text, task) {
+    if (busy) return;
+    busy = true;
+    content.inert = true;
+    message.replaceChildren(h('p', {class:'hint'}, text));
+    try {
+      const result = await task();
+      message.replaceChildren(result ? h('p', {class:'hint'},result) : '');
+    } catch (e) {
+      message.replaceChildren(h('div',{class:'error'},msg(e)),
+        h('button',{onclick:()=>run('Проверка…',()=>refresh())},'Проверить состояние'));
+    } finally { busy = false; content.inert = false; }
+  }
+
+  function setup() {
+    const domain = h('input', {placeholder:'profiles.example.org', autocomplete:'off',spellcheck:'false'});
+    const port = h('input', {type:'number',min:1024,max:65535,value:8443});
+    const ufw = h('input',{type:'checkbox',checked:true,style:'width:auto'});
+    const install = h('button', {class:'primary'}, 'Установить и настроить HTTPS');
+    install.onclick = async () => {
+      const host = domain.value.trim(), number = Number(port.value);
+      if (!host || !port.checkValidity() || !number) {
+        message.textContent = 'Укажите домен и порт HTTPS от 1024 до 65535.';
+        return;
+      }
+      if (!await confirmDialog('Установить сервис подписок?',
+        'На ' + server.name + ' будут установлены издатель, службы systemd и Certbot. Вы соглашаетесь с условиями Let’s Encrypt для выпуска сертификата на ' + host + '. ' +
+        (ufw.checked ? 'В активном UFW разрешим TCP ' + number + ' и временно TCP 80 для проверки домена.' : 'Правила UFW останутся прежними.'), 'Установить')) return;
+      await run('Загружаем издатель и проверяем HTTPS. Установка может занять несколько минут…',async()=>{
+        await InstallSubscriptions(server.id,host,number,ufw.checked);
+        await refresh();
+        return 'Сервис установлен. Теперь можно выпускать подписки.';
+      });
+    };
+    return h('div',{},
+      h('p',{class:'hint'},'Укажите домен с DNS-записью на этот VPS. Для сертификата нужен свободный TCP 80, для подписок — отдельный порт. Разрешите оба порта в панели хостинга.'),
+      h('div',{class:'pp-setup'},
+        h('label',{},'Домен HTTPS',domain),h('label',{},'Порт',port)),
+      h('label',{class:'pp-check'},ufw,' Настроить активный UFW автоматически'),
+      install);
+  }
+
+  async function manage(name, disabled=false) {
+    panel.scrollIntoView({block:'nearest'});
+    if (busy) return;
+    if (!current?.installed) {
+      message.textContent = 'Сначала установите сервис подписок на этом сервере.';
+      content.querySelector('input')?.focus();
+      return;
+    }
+    const exists = known(name);
+    const action = await modal(close => [
+      h('h3',{},'Подписка · ' + caption(name)),
+      h('p',{},exists ? 'Постоянная ссылка уже выпущена.' : 'Клиенты будут получать обновления по одной ссылке.'),
+      name==='@exit' && h('p',{class:'fail'},'Служебный доступ моста. Передавайте только администратору.'),
+      h('p',{class:'hint'},'Отзыв и перевыпуск прекращают обновление старой ссылки. Чтобы закрыть доступ по уже полученному профилю, отключите пользователя или смените UUID.'),
+      h('div',{class:'modal-actions pp-actions'},
+        h('button',{onclick:()=>close(null)},'Закрыть'),
+        exists && h('button',{class:'danger',onclick:()=>close('revoke')},'Отозвать'),
+        exists && !disabled && h('button',{onclick:()=>close('reissue')},'Перевыпустить'),
+        !disabled && h('button',{class:'primary',onclick:()=>close(exists?'show':'issue')},exists?'Ссылка и QR':'Выпустить подписку'))
+    ]);
+    if (!action) return;
+    if (['revoke','reissue'].includes(action) && !await confirmDialog(
+        action==='revoke'?'Отозвать подписку?':'Заменить ссылку и ключ?',
+        'Старая ссылка для «' + caption(name) + '» перестанет получать обновления. Сохранённые реквизиты VPN останутся действительными.',
+        action==='revoke'?'Отозвать':'Перевыпустить')) return;
+    await run('Обновляем подписку…', async()=>{
+      const result = await call(action,name);
+      if (result.source) await showLink({name:'Подписка · '+caption(name),link:result.source});
+      await refresh();
+      return action==='revoke'?'Подписка отозвана.':'Подписка опубликована.';
+    });
+  }
+
+  async function removeService() {
+    if (!await confirmDialog('Удалить сервис подписок?',
+      'Будут отозваны все подписки этого сервиса, удалены их ключи, службы и созданное правило HTTPS. Certbot и его сертификат останутся на VPS. Действующие профили VPN сохранят доступ.', 'Удалить сервис')) return;
+    await run('Удаляем сервис…',async()=>{
+      await call('uninstall');
+      await refresh();
+      return 'Сервис подписок удалён.';
+    });
+  }
+  function draw() {
+    if (!current.installed) {
+      panel.hidden = st.installed === false;
+      content.replaceChildren(setup());
+      return;
+    }
+    const names = Object.keys(current.users);
+    const healthy = current.active && current.expires && current.reachable;
+    const controls = h('div',{class:'row'},
+      h('button',{onclick:()=>run('Обновляем…',()=>refresh('sync'))},'Опубликовать изменения'),
+      h('button',{onclick:()=>run('Проверяем…',()=>refresh())},'Проверить HTTPS'),
+      !current.active && h('button',{onclick:()=>run('Запускаем…',()=>refresh('restart'))},'Перезапустить службы'),
+      (st.mode==='exit' || st.bridge_user) && h('button',{onclick:()=>manage('@exit')},'Подписка выхода'),
+      h('button',{class:'danger',onclick:removeService},'Удалить сервис…'));
+    content.replaceChildren(
+      h('div',{class:'pp-summary'},h('strong',{class:healthy?'ok':'fail'},healthy?'HTTPS доступен':!current.active?'Служба остановлена':'Проверьте доступность HTTPS'),h('span',{},current.base)),
+      h('p',{class:'hint'},'Сертификат до ' + (current.expires?new Date(current.expires).toLocaleDateString('ru-RU'):'—') +
+        ' · Вход ' + current.host + ' · Последняя проверка ' + (current.checked?new Date(current.checked*1000).toLocaleString('ru-RU'):'ожидается')),
+      !healthy && h('p',{class:'hint'},'Проверьте DNS и доступность порта сайта с этого компьютера.'),
+      current.host !== (server.clientHost || server.host) && h('button',{onclick:()=>run('Меняем адрес…',()=>refresh('host'))},'Применить адрес из настроек'),
+      h('p',{class:'hint'},'Публикация раз в минуту. Для выдачи новой ссылки выберите «Подписка» в строке пользователя.'),
+      ...names.map(name=>h('div',{class:'pp-entry'},
+        h('strong',{},caption(name)),
+        h('span',{class:current.failed?.includes(name)||!current.users[name]?'fail':'hint'},!current.users[name]?'Приостановлена':current.failed?.includes(name)?'Ошибка обновления':'Опубликована'),
+        h('button',{onclick:()=>manage(name)},'Управлять'))),controls);
+  }
+  run('Проверяем сервис подписок…',()=>refresh(updateHost?'host':'status'));
+  return {panel,manage,reload:()=>run('Публикуем изменения…',()=>refresh('sync'))};
+}
+
+function renderServerBody(body, server, st, updateHost = false) {
+  const feeds = subscriptionsPanel(server, st, updateHost);
   const panels = !st.installed ? [installPanel(server, st)]
     : st.mode === 'exit' ? [exitInfoPanel(server, st)]
-      : st.mode === 'bridge' ? [exitsPanel(server), usersPanel(server, st), directPanel(server), migratePanel(server, st)]
-        : [st.bridge_user && exitInfoPanel(server, st), usersPanel(server, st), migratePanel(server, st)].filter(Boolean);
-  if (st.installed) panels.push(maintenancePanel(server, st));
+      : st.mode === 'bridge' ? [exitsPanel(server), usersPanel(server, st, feeds), directPanel(server), migratePanel(server, st)]
+        : [st.bridge_user && exitInfoPanel(server, st), usersPanel(server, st, feeds), migratePanel(server, st)].filter(Boolean);
+  if (st.installed) {
+    panels.splice(st.mode==='bridge'?2:1,0,feeds.panel);
+    panels.push(maintenancePanel(server, st));
+  } else panels.push(feeds.panel);
   body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st), networkPanel(st.network, server, st.interface_binding, st), ...panels].filter(Boolean));
   // Открытый сервер проверяем заново, если результат старше 5 минут.
   const hs = state.health[server.id];
@@ -734,6 +867,8 @@ function maintenancePanel(server, st) {
       if (st.mode !== 'exit' && !picked.keepOld) {
         log.textContent += 'Выдайте новые ссылки: список пользователей → ссылка/QR.\n';
       }
+      try { await SubscriptionPanel(server.id,'sync',''); }
+      catch (e) { log.textContent += 'Публикация PP1 отложена. ' + msg(e); }
       openServer(server.id);
       if (st.mode === 'exit') await offerBridgeUpdate(server, picked.domain);
     });
@@ -1414,7 +1549,12 @@ async function showLink(user) {
     qr && h('img', { class: 'qr', src: qr, alt: 'QR-код ссылки' }),
     h('p', { class: 'link' }, user.link),
     h('div', { class: 'modal-actions' },
-      h('button', { onclick: (e) => { ClipboardSetText(user.link); e.target.textContent = 'Скопировано'; } }, 'Копировать'),
+      h('button', { onclick: async (e) => {
+        try {
+          await ClipboardSetText(user.link);
+          e.target.textContent = 'Скопировано';
+        } catch { e.target.textContent = 'Выделите ссылку вручную'; }
+      } }, 'Копировать'),
       h('button', { class: 'primary', onclick: () => close() }, 'Закрыть')),
   ]);
 }
@@ -1482,7 +1622,7 @@ function limitsDialog(server, u) {
   });
 }
 
-function usersPanel(server, st = {}) {
+function usersPanel(server, st, feeds) {
   const list = h('div', {}, h('p', { class: 'hint' }, 'Загружаю пользователей...'));
   const errorBox = h('div');
   const nameInput = h('input', { placeholder: 'phone-anna' });
@@ -1504,6 +1644,7 @@ function usersPanel(server, st = {}) {
             u.expires ? new Date(u.expires * 1000).toLocaleDateString('ru-RU') : '—'),
           h('td', { class: 'actions' },
             h('button', { disabled: !u.link, onclick: () => showLink(u) }, 'Ссылка и QR'),
+            h('button', { onclick: () => feeds.manage(u.name === 'bridge' && st.bridge_user ? '@exit' : u.name, !!u.disabled) }, 'Подписка'),
             ...(u.name === 'bridge' && st.bridge_user ? [] : [
               h('button', { onclick: async () => { if (await limitsDialog(server, u)) load(); } }, 'Ограничения'),
               u.disabled
@@ -1525,6 +1666,7 @@ function usersPanel(server, st = {}) {
     errorBox.replaceChildren();
     try {
       await SetUserEnabled(server.id, u.name, enabled);
+      feeds.reload();
       await load();
     } catch (e) {
       showError(e);
@@ -1538,6 +1680,7 @@ function usersPanel(server, st = {}) {
     errorBox.replaceChildren();
     try {
       await RemoveUser(server.id, u.name);
+      feeds.reload();
       await load();
     } catch (e) {
       showError(e);

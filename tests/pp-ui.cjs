@@ -1,0 +1,71 @@
+// Run with playwright-core and an installed Chromium browser. No real SSH or clipboard.
+const { chromium } = require('playwright-core');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const js = fs.readFileSync('app/frontend/src/main.js','utf8');
+const section = (start,end) => js.slice(js.indexOf(start),js.indexOf(end,js.indexOf(start)+1));
+async function main(){
+ const browser=await chromium.launch({executablePath:process.env.PP_BROWSER, headless:true});
+ try {
+  const page=await browser.newPage({viewport:{width:830,height:730}});
+  const errors=[];
+  page.on('pageerror', e=>errors.push(String(e)));
+  page.setDefaultTimeout(5000);
+  await page.setContent('<html lang="ru"><body><main></main></body></html>');
+  await page.addStyleTag({path:'app/frontend/src/style.css'});
+  await page.addScriptTag({content:[
+   section('function h(tag','// Диалог смены SNI'),
+   section('function subscriptionsPanel','function renderServerBody'),
+   section('async function showLink','const DISABLED_NAMES'),
+   section('function usersPanel','// --- Встроенный клиент'),
+   `
+   let current={installed:false}, issued=0;
+   const server={id:'a',host:'192.0.2.1',name:'test'};
+   const formatBytes=n=>String(n);
+   const ListUsers=async()=>[{name:'alice',link:'fixture',total:0}];
+   const InstallSubscriptions=async(id,domain,port,fw)=>{
+     if(domain!=='profiles.example.org'||port!==8443||!fw)throw Error('wrong settings');
+     current={installed:true,active:true,reachable:true,expires:'Jan 15 2028 11:00:00 GMT',base:'https://'+domain+':8443',host:server.host,users:{}};
+   };
+   const ClipboardSetText=async link=>window.copied=link;
+   const QRCode=async link=>'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+   const SubscriptionPanel=async(id,action,user)=>{
+     if(action==='revoke') delete current.users[user];
+     if(['issue','reissue','show'].includes(action)) {
+       if (action!=='show')issued++;
+       current.users[user]=true;
+       return {source:'https://profiles.example.org:8443/test.pp#pp1='+issued};
+     }
+     return current;
+   };
+   const feeds=subscriptionsPanel(server,{},false);
+   document.querySelector('main').append(usersPanel(server,{},feeds),feeds.panel);
+   `
+  ].join('\n')});
+  const click=name=>page.getByRole('button',{name,exact:true}).click();
+  await page.getByPlaceholder('profiles.example.org').fill('profiles.example.org');
+  await click('Установить и настроить HTTPS');
+  await click('Установить');
+  await page.getByText('HTTPS доступен').waitFor();
+  await click('Подписка');
+  await click('Выпустить подписку');
+  await page.getByAltText('QR-код ссылки').waitFor();
+  await click('Копировать');
+  assert.match(await page.evaluate(()=>window.copied),/pp1=1$/);
+  await click('Закрыть');
+  await click('Управлять');
+  await click('Перевыпустить');
+  await click('Перевыпустить');
+  await click('Копировать');
+  assert.match(await page.evaluate(()=>window.copied),/pp1=2$/);
+  await click('Закрыть');
+  await click('Управлять');
+  await click('Отозвать');
+  await click('Отозвать');
+  await page.getByText('Подписка отозвана.').waitFor();
+  assert.equal(await page.locator('.pp-entry').count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS: setup, user card, QR, copy, reissue and revoke');
+ } finally {await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

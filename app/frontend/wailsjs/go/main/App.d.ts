@@ -55,6 +55,8 @@ export function InspectBackup(arg1:string):Promise<backup.Header>;
 
 export function Install(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:number):Promise<void>;
 
+export function InstallSubscriptions(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<Record<string, any>>;
+
 export function InterfaceConfirm(arg1:string,arg2:string):Promise<void>;
 
 export function InterfacePlan(arg1:string,arg2:string,arg3:string):Promise<any>;
@@ -106,6 +108,8 @@ export function SetUserEnabled(arg1:string,arg2:string,arg3:boolean):Promise<any
 export function SetUserLimit(arg1:string,arg2:string,arg3:string,arg4:number):Promise<any>;
 
 export function Status(arg1:string):Promise<any>;
+
+export function SubscriptionPanel(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
 
 export function TrustServer(arg1:string,arg2:string):Promise<void>;
 
