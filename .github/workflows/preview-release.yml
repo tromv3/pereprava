@@ -34,6 +34,9 @@ jobs:
       - run: go test ./... -count=1
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - run: wails build -clean
+      - run: go test . -run TestEmbeddedPublisher -count=1
+        env:
+          PP_REQUIRE_EMBED: '1'
       - uses: actions/upload-artifact@v5
         with:
           name: preview-windows
@@ -61,6 +64,8 @@ jobs:
           javac -encoding UTF-8 -d "$RUNNER_TEMP/pp" "$mobile/Profile.java" "$mobile/Subscription.java" ../android/tools/SubscriptionSmoke.java
           PP_JAVA="$JAVA_HOME/bin/java" PP_CLASSES="$RUNNER_TEMP/pp" go test ./internal/subscription ./cmd/pp-sub -count=1
       - run: CGO_ENABLED=0 go build -trimpath -o pp-sub-linux-amd64 ./cmd/pp-sub
+      - name: Test subscription panel with real PP1 publisher and local TLS
+        run: PP_SUB="$PWD/pp-sub-linux-amd64" python3 -B ../tests/test_pp_panel.py -v
       - uses: actions/upload-artifact@v5
         with:
           name: preview-publisher
@@ -123,5 +128,5 @@ jobs:
           mv pp-sub-linux-amd64 "pereprava-${tag#v}-pp-sub-linux-amd64"
           sha256sum pereprava-* > SHA256SUMS.txt
           gh release create "$tag" --target "$SOURCE_SHA" --prerelease --title "Переправа $tag" \
-            --notes 'Подписки PP1 для Android и ПК. В комплекте утилита pp-sub для Linux x64. [Настройка подписок](https://github.com/tromv3/pereprava/blob/'"$tag"'/docs/SUBSCRIPTIONS.md). Экспериментальная версия. Android APK подписан временным debug-ключом CI; обновление поверх локальной сборки может требовать переустановки. Проверки утечек и системного Kill Switch не завершены. Исключения процессов Windows требуют проверки с правами администратора.' \
+            --notes 'Управление подписками в панели ПК. Установка HTTPS, выпуск, QR, перевыпуск и отзыв. Издатель для VPS Linux x64 и ARM64 встроен в приложение. [Настройка подписок](https://github.com/tromv3/pereprava/blob/'"$tag"'/docs/SUBSCRIPTIONS.md). Экспериментальная версия. Android APK подписан временным debug-ключом CI; обновление поверх локальной сборки может требовать переустановки. Проверки утечек и системного Kill Switch не завершены. Исключения процессов Windows требуют проверки с правами администратора.' \
             pereprava-* SHA256SUMS.txt
