@@ -112,14 +112,70 @@ public final class PerepravaVpnService extends VpnService {
         if (destroyed || raw != null) return;
         try {
             status = "Подготовка VPN";
-            raw = new ProfileStore(this).load();
+            ProfileStore store = new ProfileStore(this);
+            raw = store.load();
             mtu = MobileCoreConfig.checkedMtu(savedMtu(this));
             comparison = "";
             split = new SplitStore(this).load();
             if (!Profile.isIPv4(Profile.parse(raw).host) || VpnService.prepare(this) != null)
                 throw new IllegalStateException("Profile or VPN permission missing");
-            bindCore();
+            if (store.source() == null) bindCore();
+            else checkSni(true);
         } catch (Exception e) { failStart(); }
+    }
+
+    static volatile String syncMessage = "";
+    private long session;
+    private final Runnable sync = () -> checkSni(false);
+
+    private void checkSni(boolean initial) {
+        if (destroyed || raw == null) return;
+        long token = ++session;
+        Runnable deadline = () -> {
+            if (session != token || destroyed) return;
+            session++;
+            syncMessage = "Источник SNI не ответил. Сохранён прежний SNI";
+            finishSync(initial);
+        };
+        worker.postDelayed(deadline, 10000);
+        String old = raw;
+        ProfileStore store = new ProfileStore(this);
+        new Thread(() -> {
+            try {
+                String id = store.selected(), url = store.source();
+                String updated = SniSource.fetch(old, url);
+                worker.post(() -> {
+                    worker.removeCallbacks(deadline);
+                    if (destroyed || session != token) return;
+                    try {
+                        boolean changed = !updated.equals(old);
+                        if (changed && trial == null && old.equals(raw) && store.update(id, old, url, updated)) {
+                            raw = updated;
+                            syncMessage = "SNI обновлён";
+                            if (!initial) {
+                                worker.removeCallbacks(retry);
+                                if (current != null) current.detach();
+                                status = "Перезапуск ядра после смены SNI";
+                                worker.postDelayed(retry, 500);
+                            }
+                        } else if (!changed) syncMessage = "SNI актуален";
+                    } catch (Exception e) { syncMessage = "Не удалось сохранить SNI"; }
+                    finishSync(initial);
+                });
+            } catch (Exception e) {
+                worker.post(() -> {
+                    worker.removeCallbacks(deadline);
+                    if (destroyed || session != token) return;
+                    syncMessage = "Источник недоступен или некорректен. Сохранён прежний SNI";
+                    finishSync(initial);
+                });
+            }
+        }, "profile-sync").start();
+    }
+
+    private void finishSync(boolean initial) {
+        if (initial) bindCore();
+        worker.postDelayed(sync, 300000);
     }
 
     private void failStart() {
@@ -467,6 +523,9 @@ public final class PerepravaVpnService extends VpnService {
     }
 
     private void closeTunnel() {
+        session++;
+        worker.removeCallbacks(sync);
+        syncMessage = "";
         if (trial != null) trial.finish("VPN отключён. Настройка MTU сохранена.");
         if (tunnelRules() == split) active = null;
         worker.removeCallbacks(retry);

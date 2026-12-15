@@ -23,9 +23,15 @@ function Run([string]$exe, [string[]]$arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$exe failed ($LASTEXITCODE)" }
 }
 $src = @(Get-ChildItem "$root/app/src/main/java" -Recurse -Filter '*.java' | ForEach-Object FullName)
-Run "$Jdk/bin/javac.exe" (@('-encoding','UTF-8','--release','17','-cp',$androidJar,'-d',$classes) + $src)
+$qr = Join-Path $root 'build/zxing-core-3.5.3.jar'
+if (!(Test-Path $qr)) {
+    New-Item -ItemType Directory -Force "$root/build" | Out-Null
+    Invoke-WebRequest -UseBasicParsing https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -OutFile $qr
+}
+if ((Get-FileHash $qr).Hash -ne '8D8064C1636FDAEF7189DD9055C7D59950A8940A12F2293956446EC3C109FD82') { throw 'ZXing checksum mismatch' }
+Run "$Jdk/bin/javac.exe" (@('-encoding','UTF-8','--release','17','-cp',"$androidJar;$qr",'-d',$classes) + $src)
 Run "$Jdk/bin/jar.exe" @('cf',"$run/classes.jar",'-C',$classes,'.')
-$inputs = @("$run/classes.jar")
+$inputs = @("$run/classes.jar",$qr)
 $native = Join-Path $run 'native'
 if ($CoreAar) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -61,8 +67,8 @@ $alwaysOn = $manifest.SelectSingleNode("//meta-data[@*[local-name()='name']='and
 $alwaysOn.SetAttribute('value','http://schemas.android.com/apk/res/android',([bool]$CoreAar).ToString().ToLowerInvariant()) | Out-Null
 if ($CoreAar) { $manifest.manifest.application.SetAttribute('extractNativeLibs','http://schemas.android.com/apk/res/android','true') }
 $manifest.Save("$run/AndroidManifest.xml")
-$version = if ($CoreAar) { '0.9.0-preview.2' } else { '0.1.0-profile-preview' }
-$code = if ($CoreAar) { '3' } else { '1' }
+$version = if ($CoreAar) { '0.9.0-preview.3' } else { '0.1.0-profile-preview' }
+$code = if ($CoreAar) { '4' } else { '1' }
 $linkArgs = @('link','-I',$androidJar,'--manifest',"$run/AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35','--version-code',$code,'--version-name',$version,'-o',"$run/unsigned.apk")
 if (!$DeviceBuild) { $linkArgs += '--debug-mode' }
 Run "$tools/aapt2.exe" $linkArgs

@@ -27,16 +27,14 @@ final class ProfileStore {
         return generator.generateKey();
     }
 
-    void save(String link) throws Exception {
-        Profile.parse(link);
+    private String encrypt(String value) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key(true));
-        String encoded = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":" + Base64.encodeToString(cipher.doFinal(link.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-        if (!preferences.edit().putString("encrypted", encoded).commit()) throw new IllegalStateException("Не удалось сохранить профиль");
+        return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(cipher.doFinal(value.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
     }
 
-    String load() throws Exception {
-        String value = preferences.getString("encrypted", null);
+    private String decrypt(String value) throws Exception {
         if (value == null) return null;
         String[] parts = value.split(":", 2);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -44,5 +42,60 @@ final class ProfileStore {
         return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
     }
 
-    void clear() { if (!preferences.edit().remove("encrypted").commit()) throw new IllegalStateException("Не удалось удалить профиль"); }
+    // Keep the original encrypted slot readable without migrating or copying it.
+    String selected() { return preferences.getString("selected", "encrypted"); }
+    String load() throws Exception { return read(selected()); }
+    String read(String slot) throws Exception { return decrypt(preferences.getString(slot, null)); }
+    String source() throws Exception { return read("url." + selected()); }
+
+    java.util.List<String> slots() {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (String id : preferences.getAll().keySet())
+            if (id.equals("encrypted") || id.startsWith("profile.")) ids.add(id);
+        java.util.Collections.sort(ids);
+        return ids;
+    }
+
+    private void commit(SharedPreferences.Editor editor) {
+        if (!editor.commit()) throw new IllegalStateException("Ошибка записи профиля");
+    }
+
+    void select(String id) throws Exception {
+        Profile.parse(read(id));
+        commit(preferences.edit().putString("selected", id));
+    }
+
+    void save(String link, String url) throws Exception {
+        Profile.parse(link);
+        if (!url.isEmpty()) SniSource.validate(url);
+        String id = "profile." + java.util.UUID.randomUUID();
+        for (String existing : slots()) {
+            try { if (link.equals(read(existing))) { id = existing; break; } }
+            catch (Exception ignored) { /* allow recovery from a lost key */ }
+        }
+        SharedPreferences.Editor editor = preferences.edit().putString(id, encrypt(link)).putString("selected", id);
+        if (!url.isEmpty()) editor.putString("url." + id, encrypt(url));
+        commit(editor);
+    }
+
+    void setSource(String value) throws Exception {
+        Profile.parse(load());
+        if (!value.isEmpty()) SniSource.validate(value);
+        commit(preferences.edit().putString("url." + selected(), value.isEmpty() ? null : encrypt(value)));
+    }
+
+    boolean update(String id, String previous, String url, String next) throws Exception {
+        if (!id.equals(selected()) || !previous.equals(load()) || !url.equals(source())) return false;
+        Profile.parse(next);
+        commit(preferences.edit().putString(id, encrypt(next)));
+        return true;
+    }
+
+    void clear() {
+        String id = selected();
+        java.util.List<String> rest = slots();
+        rest.remove(id);
+        commit(preferences.edit().remove(id).remove("url." + id)
+            .putString("selected", rest.isEmpty() ? "encrypted" : rest.get(0)));
+    }
 }
