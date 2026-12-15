@@ -155,6 +155,13 @@ func publish(file, dir, base, user string, rotate, show, revoke bool) error {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "serve" {
+		if err := serve(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	file := flag.String("state", "", "private state per account")
 	dir := flag.String("out", "", "public HTTPS directory")
 	base := flag.String("base", "", "HTTPS directory URL on first publication")

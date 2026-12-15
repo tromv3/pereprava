@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Root-only PP1 administration. stdout is a single JSON response, never a service log."""
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+ROOT = Path("/opt/pereprava-pp")
+UNITS = Path("/etc/systemd/system")
+WEB = "pereprava-pp"
+CONFIG = ROOT / "private/config.json"
+ACME = ROOT / "private/acme"
+
+
+class Failure(Exception):
+    pass
+
+
+def run(*args, data=None, timeout=60, check=True):
+    result = subprocess.run([str(x) for x in args], input=data, capture_output=True,
+                            timeout=timeout, env=dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive"))
+    if check and result.returncode:
+        raise Failure("Не удалось выполнить " + Path(args[0]).name + ". Проверьте состояние службы.")
+    return result
+
+
+def write(path, data, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+    try:
+        os.chmod(f.name, mode)
+        os.replace(f.name, path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+
+
+def state_path(user):
+    return ROOT / "private" / (hashlib.sha256(user.encode()).hexdigest() + ".state")
+
+
+def public_path(state):
+    name = urlsplit(state["Source"]).path
+    if not re.fullmatch(r"/[A-Za-z0-9_-]{32}\.pp", name):
+        raise Failure("Неверное состояние подписки")
+    return ROOT / "public" / name[1:]
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+def revoke(path):
+    if path.exists():
+        public_path(load(path)).unlink(missing_ok=True)
+        path.unlink()
+
+
+def report(cfg, exit_node):
+    args = ["exit", "link"] if exit_node else ["user", "list"]
+    return run("/usr/bin/python3", ROOT / "exitctl", *args, "--host", cfg["host"], "--json").stdout
+
+
+def publish(cfg, user, action, data):
+    path = state_path(user)
+    old = load(path) if path.exists() else None
+    if action == "issue" and old:
+        raise Failure("Подписка уже существует. Откройте QR или перевыпустите ссылку.")
+    if action != "issue" and not old:
+        raise Failure("Подписка не найдена")
+    replacing = action == "reissue"
+    target = path.with_suffix(".next") if replacing else path
+    if replacing:
+        revoke(target)
+    result = run(ROOT / "pp-sub", "-state", target, "-out", ROOT / "public",
+                 "-user", user, "-base", cfg["base"], data=data, check=False)
+    if result.returncode:
+        if action == "sync" and old:
+            public_path(old).unlink(missing_ok=True)
+        raise Failure("Пользователь отключён, удалён или сменил UUID. Проверьте учётную запись.")
+    new = load(target)
+    if replacing:
+        try:
+            public_path(old).unlink(missing_ok=True)
+            os.replace(target, path)
+        except OSError:
+            revoke(target)
+            raise
+    return new["Source"]
+
+
+def sync(cfg):
+    reports = {}
+    failed = []
+    for path in sorted((ROOT / "private").glob("*.state")):
+        name = load(path)["Account"]
+        kind = name == "@exit"
+        try:
+            if kind not in reports:
+                reports[kind] = report(cfg, kind)
+            publish(cfg, name, "sync", reports[kind])
+        except (Failure, subprocess.TimeoutExpired):
+            failed.append(name)
+    write(ROOT / "private/sync.json", json.dumps({"checked": int(time.time()), "failed": failed}).encode())
+
+
+def unit(name, text):
+    write(UNITS / (WEB + name), text.encode(), 0o644)
+
+
+def make_units(port):
+    unit(".service", f"""[Unit]
+Description=Pereprava encrypted subscription files
+After=network.target
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+LoadCredential=chain:{ACME}/live/pp/fullchain.pem
+LoadCredential=key:{ACME}/live/pp/privkey.pem
+ExecStart={ROOT}/pp-sub serve {ROOT}/public {port}
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+""")
+    for action, interval in [("sync", "60s"), ("renew", "12h")]:
+        unit("-" + action + ".service", f"""[Unit]
+Description=Pereprava PP1 {action}
+After=network-online.target
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+ExecStart=/usr/bin/flock -w 30 {ROOT}/private/lock /usr/bin/python3 {ROOT}/panel.py {action}
+""")
+        unit("-" + action + ".timer", f"""[Unit]
+Description=Pereprava PP1 {action} timer
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec={interval}
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+""")
+
+
+def ufw(port, allow):
+    rule = [str(port) + "/tcp", "comment", "pereprava-pp"]
+    if allow:
+        added = run("ufw", "show", "added").stdout.decode()
+        if re.search(r"^ufw allow " + str(port) + r"(/tcp)?( |$)", added, re.M):
+            return False
+        run("ufw", "allow", *rule)
+        return True
+    if "pereprava-pp" in run("ufw", "show", "added").stdout.decode():
+        added = run("ufw", "show", "added").stdout.decode()
+        if re.search(r"^ufw allow " + str(port) + r"/tcp comment ['\"]?pereprava-pp['\"]?$", added, re.M):
+            run("ufw", "--force", "delete", "allow", str(port) + "/tcp")
+    return False
+
+
+def certificate(cfg, renew=False):
+    temporary = cfg["firewall"] and ufw(80, True)
+    try:
+        args = ["certbot", "renew", "--quiet"] if renew else [
+            "certbot", "certonly", "--standalone", "--preferred-challenges", "http",
+            "--agree-tos", "--register-unsafely-without-email", "--cert-name", "pp",
+            "-d", cfg["domain"], "--keep-until-expiring"]
+        live = ACME / "live/pp/fullchain.pem"
+        previous = live.read_bytes() if live.exists() else None
+        result = run(*args, "--non-interactive", "--config-dir", ACME,
+                     "--work-dir", ROOT / "private/work", "--logs-dir", ROOT / "private/log",
+                     timeout=210, check=False)
+        if result.returncode or not live.exists():
+            raise Failure("Сертификат не получен. Проверьте DNS, доступность TCP 80 и лимиты Let's Encrypt.")
+        if renew and previous != live.read_bytes():
+            run("systemctl", "restart", WEB)
+    finally:
+        if temporary:
+            ufw(80, False)
+
+
+def preflight(domain, port):
+    if not 1024 <= port <= 65535 or len(domain)>253 or not re.fullmatch(
+            r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", domain):
+        raise Failure("Проверьте домен и порт HTTPS.")
+    if not Path("/run/systemd/system").is_dir() or int(run("systemctl","--version").stdout.split()[1]) < 247:
+        raise Failure("Требуется Linux с systemd 247 или новее.")
+    try:
+        addresses = socket.getaddrinfo(domain, 80, type=socket.SOCK_STREAM)
+        if not any(ipaddress.ip_address(row[4][0]).is_global for row in addresses):
+            raise Failure("Домен должен указывать на публичный адрес VPS.")
+    except socket.gaierror:
+        raise Failure("Не удалось разрешить домен. Проверьте DNS-записи.")
+    for number in [80, port]:
+        try:
+            with socket.socket() as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("", number))
+                sock.listen(1)
+        except OSError:
+            raise Failure(f"Порт {number} занят. Другие службы не остановлены.")
+
+SERVICES = [WEB + ".service", WEB + "-sync.timer", WEB + "-renew.timer"]
+SUFFIXES = [".service","-sync.service","-sync.timer","-renew.service","-renew.timer"]
+
+
+def uninstall(cfg):
+    run("systemctl", "disable", "--now", *SERVICES)
+    if cfg.get("opened"):
+        ufw(cfg["port"],False)
+    for path in (ROOT / "private").glob("*.state"):
+        revoke(path)
+    for path in (ROOT / "private").glob("*.next"):
+        revoke(path)
+    for suffix in SUFFIXES:
+        (UNITS / (WEB + suffix)).unlink(missing_ok=True)
+    run("systemctl","daemon-reload")
+    (ROOT / "private/sync.json").unlink(missing_ok=True)
+    CONFIG.unlink()
+    for name in ("pp-sub","exitctl","panel.py"):
+        (ROOT / name).unlink(missing_ok=True)
+
+
+def verify(cfg):
+    context = ssl.create_default_context()
+    with socket.create_connection(("127.0.0.1",cfg["port"]),timeout=3) as sock:
+        with context.wrap_socket(sock,server_hostname=cfg["domain"]) as secure:
+            return secure.getpeercert()["notAfter"]
+
+
+def install(domain, port, host, firewall, staging):
+    if CONFIG.exists():
+        raise Failure("Сервис уже установлен.")
+    preflight(domain, port)
+    if not shutil.which("certbot"):
+        run("apt-get", "update", timeout=240)
+        run("apt-get", "install", "-y", "--no-install-recommends", "certbot",timeout=300)
+    cfg = {"domain":domain, "host":host, "port":port, "base":f"https://{domain}:{port}",
+           "firewall":firewall and bool(shutil.which("ufw")) and
+                      run("ufw","status").stdout.startswith(b"Status: active")}
+    if any((UNITS / (WEB + suffix)).exists() for suffix in SUFFIXES):
+        raise Failure("Обнаружены существующие службы PP1. Установка остановлена.")
+    (ROOT / "public").mkdir(mode=0o755,exist_ok=True)
+    (ROOT / "public").chmod(0o755)
+    certificate(cfg)
+    for name in ["pp-sub","panel.py","exitctl"]:
+        write(ROOT / name, (staging / name).read_bytes(),0o755)
+    try:
+        make_units(port)
+        run("systemctl","daemon-reload")
+        run("systemctl","enable","--now",SERVICES[0])
+        for i in range(10):
+            try:
+                verify(cfg)
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise Failure("Сертификат или запуск HTTPS не прошёл проверку.")
+        cfg["opened"] = cfg["firewall"] and ufw(port, True)
+        write(CONFIG,json.dumps(cfg).encode())
+        run("systemctl","enable","--now",*SERVICES[1:])
+    except Exception:
+        run("systemctl","disable","--now",*SERVICES,check=False)
+        if cfg.get("opened"):
+            ufw(port,False)
+        CONFIG.unlink(missing_ok=True)
+        for suffix in SUFFIXES:
+            (UNITS / (WEB + suffix)).unlink(missing_ok=True)
+        run("systemctl","daemon-reload",check=False)
+        raise
+
+
+def status(cfg):
+    info = {"installed":True,"base":cfg["base"],"host":cfg["host"],"users":{}}
+    for path in (ROOT / "private").glob("*.state"):
+        st = load(path)
+        info["users"][st["Account"]] = public_path(st).is_file()
+    check = ROOT / "private/sync.json"
+    if check.exists():
+        info.update(load(check))
+    try:
+        info["expires"] = verify(cfg)
+    except OSError:
+        info["expires"] = ""
+    info["active"] = all(run("systemctl","is-active","--quiet",service,check=False).returncode==0
+                         for service in SERVICES)
+    return info
+
+
+def main(args):
+    action = args[0]
+    if action == "install":
+        install(args[1],int(args[2]),args[3],args[4]=="yes",Path(__file__).parent)
+    if not CONFIG.exists():
+        if action in ("status","sync","host"):
+            return {"installed":False}
+        raise Failure("Сначала настройте сервис подписок.")
+    cfg = load(CONFIG)
+    if action == "uninstall":
+        uninstall(cfg)
+        return {"removed":True}
+    if action == "renew":
+        certificate(cfg, True)
+        return {}
+    if action == "restart":
+        run("systemctl","restart",*SERVICES)
+        time.sleep(1)
+    if action == "host":
+        cfg["host"] = args[1]
+        write(CONFIG,json.dumps(cfg).encode())
+    if action in ("host","sync","restart"):
+        sync(cfg)
+        if len(args)==1 and action=="sync":
+            return {}
+    if action in ("issue","show","reissue","revoke"):
+        user = args[1]
+        path = state_path(user)
+        if action == "revoke":
+            revoke(path)
+        else:
+            if action == "show":
+                publish(cfg,user,"sync",report(cfg,user=="@exit"))
+                source = load(path)["Source"]
+            else:
+                source = publish(cfg,user,action,report(cfg,user=="@exit"))
+            return {"source":source}
+    return status(cfg)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:])))
+    except Failure as err:
+        print(json.dumps({"error":str(err)}))
+        sys.exit(1)
+    except Exception:
+        print(json.dumps({"error":"Сбой PP1. Проверьте права, доступность пакетов, systemd и конфигурацию Xray."}))
+        sys.exit(1)
