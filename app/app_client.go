@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"sync"
+	"vless-bridge/internal/subscription"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -25,6 +27,7 @@ const (
 
 // ClientRequest — с чем подключаться.
 type ClientRequest struct {
+	feed        subscription.Profile
 	DirectSites string `json:"directSites"`
 	DirectApps  string `json:"directApps"`
 	Link        string `json:"link"`
@@ -121,6 +124,9 @@ func (a *App) ClientState() ClientInfo {
 	}
 	info.TunReady, info.TunHint = client.TunReady(a.clientExe())
 	if saved, err := a.loadClientSaved(); err == nil {
+		if saved.feed.Source != "" {
+			saved.Link = saved.feed.Source
+		}
 		info.Saved = saved
 	}
 	return info
@@ -140,17 +146,46 @@ func (a *App) loadClientSaved() (ClientRequest, error) {
 	if err != nil {
 		return req, err
 	}
-	return ClientRequest{Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country, DNSServers: s.DNSServers, DirectSites: s.DirectSites, DirectApps: s.DirectApps}, nil
+	if strings.HasPrefix(link, "{") {
+		if json.Unmarshal([]byte(link), &req.feed) != nil || req.feed.Source == "" {
+			return ClientRequest{}, subscription.ErrInvalid
+		}
+		link = req.feed.Link
+	}
+	return ClientRequest{feed: req.feed, Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country, DNSServers: s.DNSServers, DirectSites: s.DirectSites, DirectApps: s.DirectApps}, nil
 }
 
 func (a *App) saveClient(req ClientRequest) error {
-	enc, err := store.Encrypt(req.Link)
+	secret := req.Link
+	if req.feed.Source != "" {
+		data, err := json.Marshal(req.feed)
+		if err != nil {
+			return err
+		}
+		secret = string(data)
+	}
+	enc, err := store.Encrypt(secret)
 	if err != nil {
 		return err
 	}
 	data, _ := json.MarshalIndent(clientSaved{LinkEnc: enc, ServerID: req.ServerID, User: req.User,
 		SystemProxy: req.SystemProxy, TUN: req.TUN, Country: req.Country, DNSServers: req.DNSServers, DirectSites: req.DirectSites, DirectApps: req.DirectApps}, "", "  ")
-	return os.WriteFile(filepath.Join(a.store.Dir(), "client.json"), data, 0o600)
+	f, err := os.CreateTemp(a.store.Dir(), ".client-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(a.store.Dir(), "client.json"))
 }
 
 // ClientConnect запускает встроенный клиент: локальный Xray с SOCKS5 и HTTP-прокси на 127.0.0.1,
@@ -159,7 +194,30 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs := &a.client
 	cs.opMu.Lock()
 	defer cs.opMu.Unlock()
-	return a.clientConnectLocked(req, false)
+	fallback := false
+	if strings.HasPrefix(req.Link, "https://") {
+		if req.ServerID != "" {
+			return subscription.ErrInvalid
+		}
+		old := subscription.Profile{Source: req.Link}
+		if saved, err := a.loadClientSaved(); err == nil && saved.feed.Source == req.Link {
+			old = saved.feed
+		}
+		fresh, err := old.Fetch()
+		if err != nil && old.Link == "" {
+			return subscription.ErrInvalid
+		}
+		fallback = err != nil
+		req.feed, req.Link = fresh, fresh.Link
+	}
+	err := a.clientConnectLocked(req, false)
+	if err == nil && fallback {
+		cs.mu.Lock()
+		cs.notice = "Подписка недоступна. Использован сохранённый профиль."
+		cs.mu.Unlock()
+		runtime.EventsEmit(a.ctx, "client")
+	}
+	return err
 }
 
 func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {

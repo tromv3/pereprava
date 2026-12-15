@@ -116,7 +116,7 @@ func (a *App) watchClient(stop <-chan struct{}) {
 			networks = current
 		}
 		repair := (woke || moved || misses >= 2) && now.Sub(repaired) > 2*time.Minute
-		check := req.ServerID != "" && (woke || !now.Before(syncAt))
+		check := (req.ServerID != "" || req.feed.Source != "") && (woke || !now.Before(syncAt))
 		if repair {
 			repaired = now
 		}
@@ -129,8 +129,17 @@ func (a *App) watchClient(stop <-chan struct{}) {
 
 func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 	// Do remote I/O outside opMu so manual disconnect remains available.
-	next := a.latestLink(req)
-	valid := sameAccount(req.Link, next)
+	old := req
+	var next string
+	var valid bool
+	if req.feed.Source != "" {
+		fresh, err := req.feed.Fetch()
+		valid = err == nil
+		req.feed, next = fresh, fresh.Link
+	} else {
+		next = a.latestLink(req)
+		valid = sameAccount(req.Link, next)
+	}
 	changed := valid && next != req.Link
 	cs := &a.client
 	cs.opMu.Lock()
@@ -139,6 +148,13 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		return
 	}
 	if !repair && !changed {
+		if req.feed.Revision > old.feed.Revision {
+			if a.saveClient(req) == nil {
+				cs.mu.Lock()
+				cs.running = req
+				cs.mu.Unlock()
+			}
+		}
 		notice := ""
 		if !valid {
 			notice = "Не удалось обновить профиль. Оставлена текущая ссылка."
@@ -152,7 +168,6 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		}
 		return
 	}
-	old := req
 	if changed {
 		req.Link = next
 	}

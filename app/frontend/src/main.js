@@ -1601,7 +1601,7 @@ function renderClient() {
     const mode = cs.tun ? 'tun' : cs.systemProxy ? 'proxy' : 'local';
     render(h('div', {},
       h('div', { class: 'panel' }, h('h3', {}, 'Клиент запущен'),
-        h('p', {class:'hint'}, saved.serverId ? 'Автообновление из панели каждую минуту · ' + (saved.user === '@exit' ? 'Выходная нода' : saved.user) : 'Личная ссылка · обновляется вручную'),
+        h('p', {class:'hint'}, saved.serverId ? 'Автообновление из панели каждую минуту · ' + (saved.user === '@exit' ? 'Выходная нода' : saved.user) : saved.link?.startsWith('https://') ? 'Подписка Переправы · проверка каждую минуту' : 'Личная ссылка · обновляется вручную'),
         cs.notice && h('p', {class:'hint'}, cs.notice),
         h('div', { class: 'stats' },
           stat('Сервер', `${cs.name || '—'} (${cs.host})`),
@@ -1622,8 +1622,9 @@ function renderClient() {
   const serverSel = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Сервер...'),
     state.servers.map((s) => h('option', { value: s.id }, s.name)));
   const userSel = h('select', { style: 'width:auto', disabled: true }, h('option', { value: '' }, 'Пользователь...'));
-  const linkInput = h('textarea', { rows: 3, placeholder: 'vless://...', style: 'width:100%' });
-  const personal = h('details', {style:'margin:0 0 12px 22px',open:srcLink.checked},h('summary',{},'Показать поле ссылки'),linkInput);
+  const linkInput = h('textarea', { rows: 3, spellcheck:'false', autocomplete:'off', placeholder: 'https://…/….pp#pp1=… или vless://…', style: 'width:100%' });
+  const personal = h('details', {style:'margin:0 0 12px 22px',open:srcLink.checked && !saved.link},h('summary',{},saved.link && !saved.serverId ? 'Показать или заменить сохранённую ссылку' : 'Вставить ссылку'),linkInput,
+    h('p',{class:'hint'},'Подписка доверенного администратора может менять адрес и ключи VPN. Храните ссылку в секрете.'));
   srcLink.addEventListener('change', () => { personal.open = true; linkInput.focus(); });
   srcServer.addEventListener('change', () => { personal.open = false; });
   if (!saved.serverId && saved.link) linkInput.value = saved.link;
@@ -1733,7 +1734,7 @@ function renderClient() {
       link = u.link; serverId = serverSel.value; user = u.name;
     } else {
       link = linkInput.value.trim();
-      if (!link) { showError('Вставьте ссылку vless://'); return; }
+      if (!link) { showError('Вставьте подписку Переправы или ссылку VLESS.'); return; }
     }
     connectBtn.disabled = true;
     connectBtn.textContent = 'Подключаюсь...';
@@ -1761,7 +1762,7 @@ function renderClient() {
       h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Из панели · автообновление ссылки'),
       h('label', {style:'display:block;margin:8px 22px'}, exitMode, ' Подключаться напрямую к выходной ноде'),
       h('div', { class: 'row', style: 'margin:0 0 12px 22px' }, serverSel, userSel),
-      h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Своя ссылка'),
+      h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Подписка Переправы или своя ссылка VLESS'),
       personal,
       h('h4', {}, 'Режим'),
       h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox,
