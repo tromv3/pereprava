@@ -120,21 +120,21 @@ public final class PerepravaVpnService extends VpnService {
             if (!Profile.isIPv4(Profile.parse(raw).host) || VpnService.prepare(this) != null)
                 throw new IllegalStateException("Profile or VPN permission missing");
             if (store.source() == null) bindCore();
-            else checkSni(true);
+            else checkSource(true);
         } catch (Exception e) { failStart(); }
     }
 
     static volatile String syncMessage = "";
     private long session;
-    private final Runnable sync = () -> checkSni(false);
+    private final Runnable sync = () -> checkSource(false);
 
-    private void checkSni(boolean initial) {
+    private void checkSource(boolean initial) {
         if (destroyed || raw == null) return;
         long token = ++session;
         Runnable deadline = () -> {
             if (session != token || destroyed) return;
             session++;
-            syncMessage = "Источник SNI не ответил. Сохранён прежний SNI";
+            syncMessage = "Источник не ответил. Сохранён прежний профиль";
             finishSync(initial);
         };
         worker.postDelayed(deadline, 10000);
@@ -143,30 +143,35 @@ public final class PerepravaVpnService extends VpnService {
         new Thread(() -> {
             try {
                 String id = store.selected(), url = store.source();
-                String updated = SniSource.fetch(old, url);
+                boolean feed = Subscription.isFeed(url);
+                Subscription fresh = feed ? Subscription.fetch(url) : new Subscription(SniSource.fetch(old,url),0);
+                String updated = fresh.link;
                 worker.post(() -> {
                     worker.removeCallbacks(deadline);
                     if (destroyed || session != token) return;
                     try {
                         boolean changed = !updated.equals(old);
-                        if (changed && trial == null && old.equals(raw) && store.update(id, old, url, updated)) {
+                        if (trial != null || !old.equals(raw) || !store.update(id, old, url, updated, fresh.revision)) {
+                            syncMessage = "Обновление отложено";
+                        } else if (changed) {
                             raw = updated;
-                            syncMessage = "SNI обновлён";
+                            syncMessage = feed ? "Подписка обновлена" : "SNI обновлён";
                             if (!initial) {
                                 worker.removeCallbacks(retry);
                                 if (current != null) current.detach();
-                                status = "Перезапуск ядра после смены SNI";
+                                if (tun != null) active = new Tunnel(split, Profile.parse(raw), mtu);
+                                status = "Перезапуск ядра после обновления профиля";
                                 worker.postDelayed(retry, 500);
                             }
-                        } else if (!changed) syncMessage = "SNI актуален";
-                    } catch (Exception e) { syncMessage = "Не удалось сохранить SNI"; }
+                        } else syncMessage = feed ? "Подписка актуальна" : "SNI актуален";
+                    } catch (Exception e) { syncMessage = "Обновление отклонено. Сохранён прежний профиль"; }
                     finishSync(initial);
                 });
             } catch (Exception e) {
                 worker.post(() -> {
                     worker.removeCallbacks(deadline);
                     if (destroyed || session != token) return;
-                    syncMessage = "Источник недоступен или некорректен. Сохранён прежний SNI";
+                    syncMessage = "Источник недоступен или некорректен. Сохранён прежний профиль";
                     finishSync(initial);
                 });
             }

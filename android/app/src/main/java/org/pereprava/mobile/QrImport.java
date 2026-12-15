@@ -33,7 +33,8 @@ final class QrImport {
     static String decode(int width, int height, int[] pixels) throws Exception {
         RGBLuminanceSource source = new RGBLuminanceSource(width, height, pixels);
         String link = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText().trim();
-        Profile.parse(link);
+        if (Subscription.isFeed(link)) Subscription.key(link);
+        else Profile.parse(link);
         return link;
     }
 }

@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private EditText input;
     private String previousSync = "";
     private String profileName = "";
-    private boolean hasSlots;
+    private boolean hasSlots, importing, subscribed;
     private int INK = 0xff102f43, SEA = 0xff006957, PAPER = 0xffeff4f6;
     private final ScrollView[] pages = new ScrollView[4];
     private final Button[] tabs = new Button[4];
@@ -119,10 +119,10 @@ public class MainActivity extends Activity {
         disconnect.setVisibility(active || starting ? android.view.View.VISIBLE : android.view.View.GONE);
         String action = hasProfile ? "Подключить VPN" : "Добавить профиль";
         if (!action.contentEquals(connect.getText())) connect.setText(action);
-        connect.setEnabled(core || !hasProfile);
-        save.setEnabled(!active && !starting);
+        connect.setEnabled(!importing && (core || !hasProfile));
+        save.setEnabled(!importing && !active && !starting);
         pick.setEnabled(save.isEnabled() && hasSlots);
-        source.setEnabled(save.isEnabled() && hasProfile);
+        source.setEnabled(save.isEnabled() && hasProfile && !subscribed);
         clear.setEnabled(pick.isEnabled());
         for (Button b : new Button[]{save, clear, connect, compare, mtu}) b.setAlpha(b.isEnabled() ? 1f : .45f);
     }
@@ -207,7 +207,7 @@ public class MainActivity extends Activity {
         qr.setText("Загрузить QR из изображения");
         qr.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 101));
-        input = new EditText(this); input.setMaxLines(4); input.setHint("Вставьте vless:// ссылку"); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE); input.setSaveEnabled(false); profile.addView(input);
+        input = new EditText(this); input.setMaxLines(4); input.setHint("Подписка Переправы или vless://"); input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE); input.setSaveEnabled(false); profile.addView(input);
         save = new Button(this); save.setText("Проверить и сохранить"); profile.addView(save);
         connect = new Button(this); home.addView(connect);
         if (!core) { TextView unavailable = new TextView(this); unavailable.setText("Мобильное ядро отсутствует или несовместимо. VPN недоступен."); bodies[0].addView(unavailable); }
@@ -303,7 +303,18 @@ public class MainActivity extends Activity {
         style(connect, 0xff82e7cc, 0xff102f43);
         style(disconnect, -1, 0xff102f43);
         showPage(saved == null ? 0 : saved.getInt("page", 0));
-        save.setOnClickListener(v -> { try { store.save(input.getText().toString().trim(), ""); input.setText(""); refresh(); render(); showPage(0); } catch (Exception e) { status.setText("Не удалось сохранить. Проверьте ссылку или доступность защищённого хранилища."); }});
+        save.setOnClickListener(v -> {
+            String value = input.getText().toString().trim();
+            if (value.startsWith("https://")) {
+                try { Subscription.key(value); }
+                catch (Exception e) { input.setError("Нужна полная ссылка Переправы с #pp1="); return; }
+                new android.app.AlertDialog.Builder(this).setTitle("Добавить подписку?")
+                    .setMessage("Источник " + java.net.URI.create(value).getHost() +
+                        " сможет менять адрес и ключи VPN. Проверка при импорте и до подключения идёт напрямую, затем каждые 5 минут через текущую сеть. Доверяйте только своему администратору.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Добавить", (d,w) -> importFeed(value)).show();
+            } else saveProfile(value, "", 0);
+        });
         clear.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setMessage("Удалить профиль с телефона?").setNegativeButton("Отмена", null).setPositiveButton("Удалить", (d,w) -> { try { store.clear(); refresh(); } catch(Exception e) { status.setText("Не удалось удалить профиль"); }}).show());
         refresh();
         render();
@@ -413,6 +424,40 @@ public class MainActivity extends Activity {
         }));
         dialog.show();
     }
+    private void saveProfile(String raw, String url, long revision) {
+        try {
+            store.save(raw, url, revision);
+            input.setText("");
+            refresh();
+            render();
+            showPage(0);
+        } catch (Exception e) {
+            input.setError("Не удалось сохранить профиль. Проверьте ссылку и версию подписки.");
+        }
+    }
+
+    private void importFeed(String url) {
+        importing = true;
+        input.setEnabled(false);
+        save.setText("Загрузка подписки…");
+        render();
+        new Thread(() -> {
+            Subscription result;
+            try { result = Subscription.fetch(url); }
+            catch (Exception e) { result = null; }
+            Subscription fresh = result;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                importing = false;
+                input.setEnabled(true);
+                save.setText("Проверить и сохранить");
+                render();
+                if (fresh == null) input.setError("Проверьте доступность подписки, ключ и IPv4 профиля.");
+                else if (save.isEnabled()) saveProfile(fresh.link, url, fresh.revision);
+            });
+        }, "subscription-import").start();
+    }
+
     private void pickProfile() {
         java.util.List<String> ids = store.slots();
         String[] names = new String[ids.size()];
@@ -460,7 +505,7 @@ public class MainActivity extends Activity {
                     status.setText("QR распознан. Проверьте ссылку и сохраните профиль.");
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("Не найден QR с подходящей ссылкой VLESS."));
+                runOnUiThread(() -> status.setText("Нужен QR со ссылкой VLESS или подпиской Переправы."));
             }
         }, "qr-import").start();
     }
@@ -471,6 +516,7 @@ public class MainActivity extends Activity {
         pick.setText("Выбрать профиль · " + count);
         source.setText("Обновление SNI · выкл.");
         hasProfile = false;
+        subscribed = false;
         try {
             String raw = store.load();
             if (raw == null) { status.setText("Профиль не сохранён"); return; }
@@ -479,7 +525,10 @@ public class MainActivity extends Activity {
             profileName = name == null || name.trim().isEmpty() ? "VLESS / REALITY" :
                 name.replaceAll("\\p{Cntrl}", " ").substring(0, Math.min(42, name.length()));
             hasProfile = true;
-            if (store.source() != null) source.setText("Обновление SNI · вкл.");
+            String url = store.source();
+            subscribed = Subscription.isFeed(url);
+            if (subscribed) source.setText("Подписка · " + java.net.URI.create(url).getHost());
+            else if (url != null) source.setText("Обновление SNI · вкл.");
             status.setText(profileName + "\nСервер: " + p.host + ":" + p.port + "\nSNI: " + p.sni);
         }
         catch(Exception e) { status.setText("Сохранённый профиль недоступен. Можно удалить и импортировать заново."); }

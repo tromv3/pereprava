@@ -65,29 +65,47 @@ final class ProfileStore {
         commit(preferences.edit().putString("selected", id));
     }
 
-    void save(String link, String url) throws Exception {
+    void save(String link, String url, long revision) throws Exception {
         Profile.parse(link);
-        if (!url.isEmpty()) SniSource.validate(url);
+        boolean feed = Subscription.isFeed(url);
+        if (feed) Subscription.key(url);
+        else if (!url.isEmpty()) SniSource.validate(url);
         String id = "profile." + java.util.UUID.randomUUID();
         for (String existing : slots()) {
-            try { if (link.equals(read(existing))) { id = existing; break; } }
+            try {
+                String src = read("url." + existing);
+                if (feed ? url.equals(src) : !Subscription.isFeed(src) && link.equals(read(existing))) {
+                    id = existing;
+                    break;
+                }
+            }
             catch (Exception ignored) { /* allow recovery from a lost key */ }
         }
-        SharedPreferences.Editor editor = preferences.edit().putString(id, encrypt(link)).putString("selected", id);
+        checkVersion(id, revision, link);
+        SharedPreferences.Editor editor = preferences.edit().putLong("rev." + id, revision).putString(id, encrypt(link)).putString("selected", id);
         if (!url.isEmpty()) editor.putString("url." + id, encrypt(url));
         commit(editor);
     }
 
+    private void checkVersion(String id, long revision, String link) throws Exception {
+        long previous = preferences.getLong("rev." + id, 0);
+        if (revision < previous || (previous > 0 && revision == previous && !link.equals(read(id))))
+            throw new IllegalArgumentException("Старая версия подписки");
+    }
+
     void setSource(String value) throws Exception {
         Profile.parse(load());
+        if (Subscription.isFeed(source())) throw new IllegalStateException();
         if (!value.isEmpty()) SniSource.validate(value);
         commit(preferences.edit().putString("url." + selected(), value.isEmpty() ? null : encrypt(value)));
     }
 
-    boolean update(String id, String previous, String url, String next) throws Exception {
+    boolean update(String id, String previous, String url, String next, long revision) throws Exception {
         if (!id.equals(selected()) || !previous.equals(load()) || !url.equals(source())) return false;
         Profile.parse(next);
-        commit(preferences.edit().putString(id, encrypt(next)));
+        checkVersion(id, revision, next);
+        if (!next.equals(previous) || preferences.getLong("rev." + id, 0) != revision)
+            commit(preferences.edit().putLong("rev." + id, revision).putString(id, encrypt(next)));
         return true;
     }
 
@@ -95,7 +113,7 @@ final class ProfileStore {
         String id = selected();
         java.util.List<String> rest = slots();
         rest.remove(id);
-        commit(preferences.edit().remove(id).remove("url." + id)
+        commit(preferences.edit().remove(id).remove("rev." + id).remove("url." + id)
             .putString("selected", rest.isEmpty() ? "encrypted" : rest.get(0)));
     }
 }
