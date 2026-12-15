@@ -13,6 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ip-certificates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Issue and renew a short-lived IP certificate on loopback
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pp-acme"
+          "$RUNNER_TEMP/pp-acme/bin/pip" install 'certbot>=5.4,<6'
+          "$RUNNER_TEMP/pp-acme/bin/python" -B tests/pp_acme.py "$RUNNER_TEMP/pp-acme/bin/certbot"
+
   scripts:
     name: Серверные скрипты (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
