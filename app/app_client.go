@@ -51,6 +51,7 @@ type clientSaved struct {
 
 // ClientInfo — состояние клиента для интерфейса.
 type ClientInfo struct {
+	Notice      string        `json:"notice"`
 	Running     bool          `json:"running"`
 	Name        string        `json:"name"`
 	Host        string        `json:"host"`
@@ -69,6 +70,8 @@ type ClientInfo struct {
 }
 
 type clientState struct {
+	stop       chan struct{}
+	notice     string
 	opMu       sync.Mutex
 	generation uint64
 	mu         sync.Mutex
@@ -114,7 +117,7 @@ func (a *App) ClientState() ClientInfo {
 		SocksPort: clientSocksPort, HTTPPort: clientHTTPPort,
 		SystemProxy: cs.running.SystemProxy, TUN: cs.running.TUN, Country: cs.running.Country,
 		DNSServers: cs.running.DNSServers,
-		Error:      cs.err, Log: cs.runner.Log(), OS: goruntime.GOOS,
+		Notice:     cs.notice, Error: cs.err, Log: cs.runner.Log(), OS: goruntime.GOOS,
 	}
 	info.TunReady, info.TunHint = client.TunReady(a.clientExe())
 	if saved, err := a.loadClientSaved(); err == nil {
@@ -156,6 +159,11 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs := &a.client
 	cs.opMu.Lock()
 	defer cs.opMu.Unlock()
+	return a.clientConnectLocked(req, false)
+}
+
+func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
+	cs := &a.client
 	link, err := client.ParseLink(req.Link)
 	if err != nil {
 		return err
@@ -173,7 +181,12 @@ func (a *App) ClientConnect(req ClientRequest) error {
 			return errors.New(hint + " Нажмите «Дать права для TUN».")
 		}
 	}
-	if cs.runner.Running() {
+	if refreshing {
+		// Keep the proxy pointing to localhost during an automatic restart.
+		// The original proxy backup remains valid until actual disconnect.
+		cs.generation++
+		cs.runner.Stop()
+	} else if cs.runner.Running() {
 		a.clientDisconnectLocked()
 	} else {
 		// An exit callback may still be waiting for opMu. Restore before reuse.
@@ -191,8 +204,10 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := a.installClientXray(dir); err != nil {
-		return err
+	if !refreshing {
+		if err := a.installClientXray(dir); err != nil {
+			return err
+		}
 	}
 	opts := client.Options{SocksPort: clientSocksPort, HTTPPort: clientHTTPPort, TUN: req.TUN, DNSServers: req.DNSServers}
 	if req.Country != "" {
@@ -219,7 +234,7 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs.generation++
 	generation := cs.generation
 	cs.mu.Lock()
-	cs.err = ""
+	cs.notice, cs.err = "", ""
 	cs.mu.Unlock()
 	cs.runner.SetOnExit(func(err error) {
 		cs.opMu.Lock()

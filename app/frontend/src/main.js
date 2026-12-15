@@ -1600,7 +1600,9 @@ function renderClient() {
     });
     const mode = cs.tun ? 'tun' : cs.systemProxy ? 'proxy' : 'local';
     render(h('div', {},
-      h('div', { class: 'panel' }, h('h3', {}, 'Подключено'),
+      h('div', { class: 'panel' }, h('h3', {}, 'Клиент запущен'),
+        h('p', {class:'hint'}, saved.serverId ? 'Автообновление из панели каждую минуту · ' + (saved.user === '@exit' ? 'Выходная нода' : saved.user) : 'Личная ссылка · обновляется вручную'),
+        cs.notice && h('p', {class:'hint'}, cs.notice),
         h('div', { class: 'stats' },
           stat('Сервер', `${cs.name || '—'} (${cs.host})`),
           stat('Режим', CLIENT_MODES[mode][0]),
@@ -1610,7 +1612,7 @@ function renderClient() {
           cs.country && stat('Напрямую', COUNTRIES[cs.country] || cs.country.toUpperCase())),
         h('p', { class: 'hint', style: 'margin:8px 0' }, CLIENT_MODES[mode][1]),
         h('div', { class: 'row' }, offBtn)),
-      h('div', { class: 'panel' }, h('h3', {}, 'Журнал Xray'), logBox.hidden ? h('p', { class: 'hint' }, 'Пока пусто: Xray пишет сюда только предупреждения и ошибки.') : logBox)));
+      h('details', { class: 'panel' }, h('summary', {}, 'Журнал Xray'), logBox.hidden ? h('p', { class: 'hint' }, 'Пока нет предупреждений и ошибок.') : logBox)));
     return;
   }
 
@@ -1621,9 +1623,16 @@ function renderClient() {
     state.servers.map((s) => h('option', { value: s.id }, s.name)));
   const userSel = h('select', { style: 'width:auto', disabled: true }, h('option', { value: '' }, 'Пользователь...'));
   const linkInput = h('textarea', { rows: 3, placeholder: 'vless://...', style: 'width:100%' });
+  const personal = h('details', {style:'margin:0 0 12px 22px',open:srcLink.checked},h('summary',{},'Показать поле ссылки'),linkInput);
+  srcLink.addEventListener('change', () => { personal.open = true; linkInput.focus(); });
+  srcServer.addEventListener('change', () => { personal.open = false; });
   if (!saved.serverId && saved.link) linkInput.value = saved.link;
   let users = [];
+  let revision = 0;
+  const exitMode = h('input', {type:'checkbox', checked:saved.user === '@exit', style:'width:auto'});
   const loadUsers = async (preselect) => {
+    const request = ++revision;
+    const id = serverSel.value;
     userSel.replaceChildren(h('option', { value: '' }, 'Загружаю...'));
     userSel.disabled = true;
     users = [];
@@ -1632,18 +1641,23 @@ function renderClient() {
       return;
     }
     try {
-      users = ((await ListUsers(serverSel.value)) || []).filter((u) => !u.disabled && u.link);
+      const rows = exitMode.checked ? [{name:'@exit',link:await ExitLink(id)}] : await ListUsers(id);
+      if (request !== revision) return;
+      users = (rows || []).filter((u) => !u.disabled && u.link);
       userSel.replaceChildren(h('option', { value: '' }, users.length ? 'Пользователь...' : 'Нет активных пользователей'),
-        ...users.map((u) => h('option', { value: u.name }, u.name)));
+        ...users.map((u) => h('option', { value: u.name }, u.name === '@exit' ? 'Выходная нода' : u.name)));
+      if (users.length === 1 && (!preselect || preselect === users[0].name)) userSel.value = users[0].name;
       userSel.disabled = !users.length;
       if (preselect && users.some((u) => u.name === preselect)) userSel.value = preselect;
     } catch (e) {
+      if (request !== revision) return;
       userSel.replaceChildren(h('option', { value: '' }, 'Не удалось загрузить'));
       showError(e);
     }
   };
   serverSel.addEventListener('change', () => { srcServer.checked = true; errorBox.replaceChildren(); loadUsers(); });
   linkInput.addEventListener('input', () => { srcLink.checked = true; });
+  exitMode.addEventListener('change', () => { srcServer.checked = true; loadUsers(); });
   if (saved.serverId && state.servers.some((s) => s.id === saved.serverId)) {
     serverSel.value = saved.serverId;
     loadUsers(saved.user);
@@ -1744,17 +1758,19 @@ function renderClient() {
       h('p', { class: 'hint', style: 'margin-bottom:10px' },
         'Встроенный клиент: Xray запускается на этом компьютере и подключается к вашему серверу, отдельная программа вроде v2rayN не нужна. При первом подключении Xray скачается с GitHub.'),
       errorBox,
-      h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Пользователь сервера из списка'),
+      h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Из панели · автообновление ссылки'),
+      h('label', {style:'display:block;margin:8px 22px'}, exitMode, ' Подключаться напрямую к выходной ноде'),
       h('div', { class: 'row', style: 'margin:0 0 12px 22px' }, serverSel, userSel),
       h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Своя ссылка'),
-      h('div', { style: 'margin:0 0 12px 22px' }, linkInput),
+      personal,
       h('h4', {}, 'Режим'),
       h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox,
+      h('details', {class:'client-options'}, h('summary',{},'DNS и исключения маршрутизации'),
       dnsBox,
       exclusionsBox,
       h('label', { style: 'display:block;cursor:pointer;margin-top:12px' }, countryOn,
         'Сайты страны открывать напрямую, мимо сервера: ', countryField, countryList),
-      h('p', { class: 'hint' }, 'Нужно для простого сервера или выхода. Мост и так открывает сайты своей страны сам.'),
+      h('p', { class: 'hint' }, 'Мост уже открывает сайты своей страны напрямую.')),
       h('div', { class: 'row', style: 'margin-top:12px' }, connectBtn)),
     cs.error ? h('div', { class: 'panel' }, h('div', { class: 'error' }, cs.error), logBox) : null));
 }

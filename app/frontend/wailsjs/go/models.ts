@@ -64,6 +64,7 @@ export namespace main {
 	    }
 	}
 	export class ClientInfo {
+	    notice: string;
 	    running: boolean;
 	    name: string;
 	    host: string;
@@ -86,6 +87,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.notice = source["notice"];
 	        this.running = source["running"];
 	        this.name = source["name"];
 	        this.host = source["host"];

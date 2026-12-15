@@ -100,9 +100,14 @@ func (a *App) startup(ctx context.Context) {
 	a.store = s
 	a.cache = xraydist.Cache{Dir: filepath.Join(s.Dir(), "cache")}
 	a.restoreProxyAfterCrash()
+	a.client.stop = make(chan struct{})
+	go a.watchClient(a.client.stop)
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.client.stop != nil {
+		close(a.client.stop)
+	}
 	a.client.opMu.Lock()
 	a.client.generation++
 	a.client.runner.Stop()

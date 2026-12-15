@@ -209,3 +209,6 @@ th { white-space: nowrap; }
 .chip-x { border: 0; background: transparent; color: var(--muted); padding: 0 6px; line-height: 1.4; }
 .chip-x:hover { color: var(--bad); }
 .client-item { margin-bottom: 10px; }
+.client-options { margin-top: 16px; padding: 12px 0; border-top: 1px solid #8797aa44; }
+.panel summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.panel details[open] > summary { margin-bottom: 10px; }
