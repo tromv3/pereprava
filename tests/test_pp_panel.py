@@ -96,7 +96,7 @@ class Panel(unittest.TestCase):
     def test_https_service(self):
         private=pp.ROOT/'private'
         subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
-                        "-subj","/CN=profiles.example.org","-addext","subjectAltName=DNS:profiles.example.org",
+                        "-subj","/CN=profiles.example.org","-addext","subjectAltName=DNS:profiles.example.org,IP:127.0.0.1",
                         "-keyout",str(private/'key'),"-out",str(private/'chain')],check=True,capture_output=True)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
@@ -111,6 +111,9 @@ class Panel(unittest.TestCase):
                     try:
                         with patch.object(pp.ssl,"create_default_context",return_value=context):
                             self.assertTrue(pp.verify(self.cfg))
+                            self.assertTrue(pp.verify(dict(self.cfg,domain="127.0.0.1")))
+                            with self.assertRaises(pp.ssl.SSLCertVerificationError):
+                                pp.verify(dict(self.cfg,domain="127.0.0.2"))
                         break
                     except ConnectionRefusedError:
                         time.sleep(.1)

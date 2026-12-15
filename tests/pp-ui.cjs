@@ -25,11 +25,13 @@ async function main(){
    const ListUsers=async()=>[{name:'alice',link:'fixture',total:0}];
    const InstallSubscriptions=async(id,domain,port,fw)=>{
      if(domain!==window.expectedHost||port!==8443||!fw)throw Error('wrong settings');
-     current={installed:true,active:true,reachable:true,expires:'Jan 15 2028 11:00:00 GMT',base:'https://'+domain+':8443',host:server.host,users:{}};
+     current={installed:true,active:true,reachable:true,ipMode:domain==='1.1.1.1',renewal:{time:1,ok:false},
+       expires:new Date(Date.now()+4*86400000).toISOString(),base:'https://'+domain+':8443',host:server.host,users:{}};
    };
    const ClipboardSetText=async link=>window.copied=link;
    const QRCode=async link=>'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
    const SubscriptionPanel=async(id,action,user)=>{
+     if(action==='renew') current.renewal={time:2,ok:true};
      if(action==='revoke') delete current.users[user];
      if(['issue','reissue','show'].includes(action)) {
        if (action!=='show')issued++;
@@ -53,6 +55,9 @@ async function main(){
   await click('Установить и настроить HTTPS');
   await click('Установить');
   await page.getByText('https://1.1.1.1:8443').waitFor();
+  await page.getByText(/Ошибка автопродления/).waitFor();
+  await click('Проверить продление');
+  await page.getByText(/Ошибка автопродления/).waitFor({state:'detached'});
   await page.evaluate(()=>window.mount('profiles.example.org'));
   await page.getByLabel('По домену').check();
   await page.getByPlaceholder('profiles.example.org').fill('profiles.example.org');
