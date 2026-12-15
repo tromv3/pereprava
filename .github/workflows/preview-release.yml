@@ -40,6 +40,33 @@ jobs:
           path: app/build/bin/pereprava.exe
           if-no-files-found: error
 
+  publisher:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify PP1 over local HTTPS with the Android parser
+        run: |
+          mobile=../android/app/src/main/java/org/pereprava/mobile
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/pp" "$mobile/Profile.java" "$mobile/Subscription.java" ../android/tools/SubscriptionSmoke.java
+          PP_JAVA="$JAVA_HOME/bin/java" PP_CLASSES="$RUNNER_TEMP/pp" go test ./internal/subscription ./cmd/pp-sub -count=1
+      - run: CGO_ENABLED=0 go build -trimpath -o pp-sub-linux-amd64 ./cmd/pp-sub
+      - uses: actions/upload-artifact@v5
+        with:
+          name: preview-publisher
+          path: app/pp-sub-linux-amd64
+          if-no-files-found: error
+
   android:
     runs-on: ubuntu-latest
     steps:
@@ -67,7 +94,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/heads/preview/v')
-    needs: [windows, android]
+    needs: [windows, android, publisher]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -93,7 +120,8 @@ jobs:
           fi
           mv pereprava.exe "pereprava-${tag#v}-windows-amd64.exe"
           mv app-debug.apk "pereprava-${tag#v}-android-debug.apk"
+          mv pp-sub-linux-amd64 "pereprava-${tag#v}-pp-sub-linux-amd64"
           sha256sum pereprava-* > SHA256SUMS.txt
           gh release create "$tag" --target "$SOURCE_SHA" --prerelease --title "Переправа $tag" \
-            --notes 'Экспериментальная версия. Android APK подписан временным debug-ключом CI; обновление поверх локальной сборки может требовать переустановки. Проверки утечек и системного Kill Switch не завершены. Исключения процессов Windows требуют проверки с правами администратора.' \
+            --notes 'Подписки PP1 для Android и ПК. В комплекте утилита pp-sub для Linux x64. [Настройка подписок](https://github.com/tromv3/pereprava/blob/'"$tag"'/docs/SUBSCRIPTIONS.md). Экспериментальная версия. Android APK подписан временным debug-ключом CI; обновление поверх локальной сборки может требовать переустановки. Проверки утечек и системного Kill Switch не завершены. Исключения процессов Windows требуют проверки с правами администратора.' \
             pereprava-* SHA256SUMS.txt
