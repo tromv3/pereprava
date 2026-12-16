@@ -12,7 +12,7 @@
   },
   "info": {
     "productName": "Переправа",
-    "productVersion": "0.9.1",
+    "productVersion": "0.9.2",
     "comments": "Настройка VLESS Reality на своих VPS: мост, выходы и пользователи"
   }
 }

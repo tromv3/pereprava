@@ -188,5 +188,5 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		cs.notice = "Клиент перезапущен с прежними настройками."
 	}
 	cs.mu.Unlock()
-	runtime.EventsEmit(a.ctx, "client")
+	a.emitClientState()
 }

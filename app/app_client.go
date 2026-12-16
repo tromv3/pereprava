@@ -10,6 +10,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"time"
 	"vless-bridge/internal/subscription"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -77,6 +78,7 @@ type clientState struct {
 	notice     string
 	opMu       sync.Mutex
 	generation uint64
+	lastCrash  time.Time
 	mu         sync.Mutex
 	runner     client.Runner
 	running    ClientRequest
@@ -211,6 +213,9 @@ func (a *App) ClientConnect(req ClientRequest) error {
 		req.feed, req.Link = fresh, fresh.Link
 	}
 	err := a.clientConnectLocked(req, false)
+	if err == nil {
+		cs.lastCrash = time.Time{}
+	}
 	if err == nil && fallback {
 		cs.mu.Lock()
 		cs.notice = "Подписка недоступна. Использован сохранённый профиль."
@@ -291,21 +296,35 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 	}
 	cs.generation++
 	generation := cs.generation
+	started := false // protected by opMu, including the exit callback
 	cs.mu.Lock()
 	cs.notice, cs.err = "", ""
 	cs.mu.Unlock()
 	cs.runner.SetOnExit(func(err error) {
 		cs.opMu.Lock()
 		defer cs.opMu.Unlock()
-		if cs.generation != generation {
+		if cs.generation != generation || !started {
 			return
 		}
+		now := time.Now()
+		if cs.lastCrash.IsZero() || now.Sub(cs.lastCrash) >= time.Minute {
+			cs.lastCrash = now
+			if restartErr := a.clientConnectLocked(req, true); restartErr == nil {
+				cs.mu.Lock()
+				cs.notice = "Xray перезапущен после сбоя. Проверьте доступ к интернету."
+				cs.mu.Unlock()
+				a.emitClientState()
+				return
+			}
+		}
+		cs.generation++
 		_ = client.RestoreSystemProxy(a.proxyBackup())
 		cs.mu.Lock()
 		cs.running = ClientRequest{}
+		cs.notice = ""
 		cs.err = "Xray завершился сам; VPN не защищает трафик: " + fmt.Sprint(err)
 		cs.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "client")
+		a.emitClientState()
 	})
 	exe := filepath.Join(dir, client.ExeName)
 	if req.TUN {
@@ -324,13 +343,20 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 		}
 	}
 	cs.mu.Lock()
+	started = true
 	cs.running, cs.name, cs.host = req, link.Name, link.Host
 	cs.mu.Unlock()
 	if err := a.saveClient(req); err != nil {
 		runtime.LogErrorf(a.ctx, "настройки клиента: %v", err)
 	}
-	runtime.EventsEmit(a.ctx, "client")
+	a.emitClientState()
 	return nil
+}
+
+func (a *App) emitClientState() {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "client")
+	}
 }
 
 // ClientDisconnect останавливает клиент и возвращает прежний системный прокси.
@@ -347,7 +373,7 @@ func (a *App) clientDisconnectLocked() {
 	a.client.mu.Lock()
 	a.client.running = ClientRequest{}
 	a.client.mu.Unlock()
-	runtime.EventsEmit(a.ctx, "client")
+	a.emitClientState()
 }
 
 // ClientEnableTUN даёт права для режима TUN: в Windows перезапускает приложение от администратора,
