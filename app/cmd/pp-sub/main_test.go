@@ -1,13 +1,60 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"vless-bridge/internal/subscription"
 )
+
+func TestBridgeFetch(t *testing.T) {
+	payload := make(chan []byte, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Fragment != "" || r.URL.RawQuery != "" {
+			t.Error("unexpected URL data")
+		}
+		w.Write(<-payload)
+	}))
+	defer server.Close()
+	old := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	defer func() { http.DefaultTransport = old }()
+	source, err := subscription.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := subscription.Profile{Source: source, Revision: 1, Link: "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&sni=first.example&pbk=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#exit"}
+	first, err := p.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _ := json.Marshal(p)
+	p.Link = strings.Replace(p.Link, "first", "second", 1)
+	p.Revision++
+	next, err := p.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload <- next
+	var out bytes.Buffer
+	var got subscription.Profile
+	if fetchProfile(bytes.NewReader(in), &out) != nil || json.Unmarshal(out.Bytes(), &got) != nil || got != p {
+		t.Fatal("bridge did not receive new SNI")
+	}
+	next[0] ^= 1
+	for _, bad := range [][]byte{first, next} {
+		payload <- bad
+		var rejected bytes.Buffer
+		if fetchProfile(bytes.NewReader(out.Bytes()), &rejected) == nil || rejected.Len() != 0 {
+			t.Fatal("accepted replay or tampering")
+		}
+	}
+}
 
 func TestPublishRotateRevoke(t *testing.T) {
 	root := t.TempDir()

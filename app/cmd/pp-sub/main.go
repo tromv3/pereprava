@@ -154,7 +154,28 @@ func publish(file, dir, base, user string, rotate, show, revoke bool) error {
 	return nil
 }
 
+func fetchProfile(in io.Reader, out io.Writer) error {
+	var previous subscription.Profile
+	if err := json.NewDecoder(io.LimitReader(in, 16384)).Decode(&previous); err != nil {
+		return invalid
+	}
+	next, err := previous.Fetch()
+	if err != nil {
+		return invalid
+	}
+	return json.NewEncoder(out).Encode(next)
+}
+
 func main() {
+	// A bridge keeps the last authenticated revision in its root-only state.
+	// Never pass a subscription URL in argv or include it in diagnostics.
+	if len(os.Args) == 2 && os.Args[1] == "fetch" {
+		if fetchProfile(os.Stdin, os.Stdout) == nil {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "PP1 fetch failed")
+		os.Exit(1)
+	}
 	if len(os.Args) == 4 && os.Args[1] == "serve" {
 		if err := serve(os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

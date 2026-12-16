@@ -7,6 +7,10 @@
   exitctl use <имя>                весь трафик через один выход
   exitctl auto                     автовыбор самого быстрого живого выхода
   exitctl check [--json]           проверить доступность выходов (TCP)
+  exitctl sni reserve enable <основной> <резерв1> <резерв2>
+  exitctl sni reserve follow <выход>   читать ссылку PP1 выхода из stdin
+  exitctl sni reserve unfollow <выход>
+  exitctl sni reserve status|tick|disable
   exitctl direct add <домен>       пускать домен напрямую с моста
   exitctl direct remove <домен>    убрать домен из списка «напрямую»
   exitctl direct list [--json]     список своих доменов «напрямую»
@@ -1264,7 +1268,209 @@ def cmd_sni_set(opts):
     sni_set(positional[0], ip, tries, no_check, keep_old, as_json)
 
 
+RESERVE = "/usr/local/etc/xray/pereprava-reserve.json"
+PP_ROOT = "/opt/pereprava-pp"
+RESERVE_UNIT = "pereprava-sni"
+
+
+def reserve_timer(enabled):
+    base = "/etc/systemd/system/" + RESERVE_UNIT
+    if enabled:
+        if not os.path.isfile("/usr/local/bin/exitctl"):
+            die("установите актуальный /usr/local/bin/exitctl")
+        units = {
+            ".service": "[Unit]\nDescription=Pereprava SNI\nAfter=network-online.target\n"
+                        "[Service]\nType=oneshot\nUMask=0077\nTimeoutStartSec=10min\n"
+                        "ExecStart=/usr/bin/python3 /usr/local/bin/exitctl sni reserve tick\n",
+            ".timer": "[Unit]\nDescription=Pereprava SNI checks\n[Timer]\nOnBootSec=45s\n"
+                      "OnUnitInactiveSec=60s\nAccuracySec=5s\n[Install]\nWantedBy=timers.target\n"}
+        for suffix, content in units.items():
+            with open(base + suffix, "w", encoding="utf-8") as f:
+                f.write(content)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "enable", "--now", RESERVE_UNIT + ".timer"], check=True)
+    else:
+        subprocess.run(["systemctl", "disable", "--now", RESERVE_UNIT + ".timer"], check=True)
+
+
+def reserve_local():
+    closed = real_exit_conf()
+    if closed and (os.path.exists(BASE) or not is_ours()):
+        die("резервирование не поддерживается для чужого или открытого для клиентов выхода")
+    path = EXIT_CONF if closed else BASE
+    config = load(path)
+    inbound = config["inbounds"][0] if closed else inbound_in(config)
+    return path, config, inbound["streamSettings"]["realitySettings"]
+
+
+def reserve_ok(domain):
+    return sni_check(domain, detect_server_ip(), 2)["verdict"] in ("ok", "warn")
+
+
+def reserve_publish():
+    # panel.py takes the publisher lock and invokes exitctl, so never hold state_lock here.
+    if not os.path.exists(PP_ROOT + "/private/config.json"):
+        return
+    subprocess.run(["flock", "-w", "45", PP_ROOT + "/private/lock", "/usr/bin/python3",
+                    PP_ROOT + "/panel.py", "sync"], check=True, timeout=120, stdout=subprocess.DEVNULL)
+    if load(PP_ROOT + "/private/sync.json")["failed"]:
+        raise RuntimeError("не все подписки PP1 опубликованы")
+
+
+def reserve_local_tick(state):
+    names = state["names"]
+    path, config, rs = reserve_local()
+    current = current_sni(rs)
+    if current not in names:
+        die("SNI изменён вручную, настройте резерв заново")
+    if reserve_ok(current):
+        state["failures"] = 0
+        save(RESERVE, state)
+        return
+    state["failures"] = min(2, state.get("failures", 0) + 1)
+    save(RESERVE, state)
+    if state["failures"] < 2 or time.time() < state.get("until", 0):
+        return
+    index = names.index(current)
+    candidates = names[index + 1:] + names[:index]
+    # A target that failed after activation must not starve the other spare.
+    candidates.sort(key=lambda name: name == state.get("rejected"))
+    for candidate in candidates:
+        if not reserve_ok(candidate):
+            continue
+        previous = json.loads(json.dumps(config))
+        for key in ("target", "dest"):
+            if key in rs:
+                rs[key] = candidate + ":443"
+        if not ("dest" in rs or "target" in rs):
+            rs["dest"] = candidate + ":443"
+        rs["serverNames"] = list(dict.fromkeys(rs.get("serverNames", []) + [candidate]))
+        exits = None if path == EXIT_CONF else load(EXITS, {"outbounds": []})
+        activated = False
+        try:
+            apply(config, exits, path if exits is None else None)
+            activated = True
+            if current_sni(reserve_local()[2]) != candidate or not reserve_ok(candidate):
+                raise RuntimeError("повторная проверка не прошла")
+            updated = dict(state, failures=0, until=int(time.time()) + 300, pending=True)
+            updated.pop("rejected", None)
+            save(RESERVE, updated)
+            state.clear()
+            state.update(updated)
+        except (Exception, SystemExit):
+            if activated:
+                apply(previous, exits, path if exits is None else None)
+            state["rejected"] = candidate
+            save(RESERVE, state)
+            raise
+        print(f"SNI: {current} → {candidate}")
+        return
+    die("нет доступных кандидатов, конфигурация сохранена")
+
+
+def reserve_fetch(profile):
+    binary = "/usr/local/bin/pp-sub"
+    if not os.path.isfile(binary):
+        binary = PP_ROOT + "/pp-sub"
+    result = subprocess.run([binary, "fetch"], input=json.dumps(profile), capture_output=True,
+                            text=True, timeout=20, check=True)
+    return json.loads(result.stdout)
+
+
+def reserve_bridge(name, profile):
+    remote = parse_vless(profile["Link"], name)
+    exits = load(EXITS)
+    outbound = next((o for o in exits["outbounds"] if o["tag"] == PREFIX + name), None)
+    if not outbound or outbound["protocol"] != "vless":
+        die("связанный выход не найден")
+    old, new = outbound["streamSettings"], remote["streamSettings"]
+    if (old.get("security") != "reality" or new.get("security") != "reality" or
+            outbound["settings"]["vnext"] != remote["settings"]["vnext"]):
+        die("параметры подписки не соответствуют выходу")
+    actual, incoming = old["realitySettings"], new["realitySettings"]
+    if any(actual.get(k) != incoming.get(k) for k in ("publicKey", "shortId")):
+        die("ключ или short ID выхода изменился")
+    domain = normalize_domain(incoming["serverName"])
+    if not domain:
+        die("подписка содержит неверный SNI")
+    if actual.get("serverName") != domain:
+        exit_sni_outbound(name, domain)
+
+
+def reserve_tick(state):
+    failed = []
+    if state.get("names"):
+        try:
+            with state_lock():
+                reserve_local_tick(state)
+        except (Exception, SystemExit):
+            failed.append("проверка или применение SNI")
+    if state.get("pending"):
+        try:
+            reserve_publish()
+            state.pop("pending")
+            save(RESERVE, state)
+        except (Exception, SystemExit):
+            failed.append("публикация PP1, повтор при следующей проверке")
+    for name, profile in state.get("links", {}).items():
+        try:
+            updated = reserve_fetch(profile)
+            with state_lock():
+                reserve_bridge(name, updated)
+            state["links"][name] = updated
+            save(RESERVE, state)
+        except (Exception, SystemExit):
+            failed.append("обновление выхода " + name)
+    if failed:
+        die(", ".join(failed))
+
+
+def reserve_command(args):
+    import fcntl
+    with open(RESERVE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return reserve_dispatch(args, load(RESERVE, {}))
+
+
+def reserve_dispatch(args, state):
+    if args == ["tick"]:
+        return reserve_tick(state)
+    if args == ["status"]:
+        report = {**state, "links": list(state.get("links", {}))}
+        if state.get("names"):
+            report["active"] = current_sni(reserve_local()[2])
+        print(json.dumps(report, ensure_ascii=False))
+        return
+    if len(args) == 4 and args[0] == "enable":
+        names = [normalize_domain(d) for d in args[1:]]
+        if not all(names) or len(set(names)) != 3 or current_sni(reserve_local()[2]) != names[0]:
+            die("укажите текущий SNI и два разных резервных домена")
+        if not all(reserve_ok(n) for n in names):
+            die("не все кандидаты прошли проверку")
+        state.pop("rejected", None)
+        state.update(names=names, failures=0, until=0)
+    elif len(args) == 2 and args[0] == "follow" and clean_name(args[1]) == args[1] and args[1]:
+        import getpass
+        source = getpass.getpass("PP1: ") if sys.stdin.isatty() else sys.stdin.readline(2049).strip()
+        previous = state.get("links", {}).get(args[1], {})
+        profile = reserve_fetch(previous if previous.get("Source") == source else {"Source": source})
+        with state_lock():
+            reserve_bridge(args[1], profile)
+        state.setdefault("links", {})[args[1]] = profile
+    elif len(args) == 2 and args[0] == "unfollow":
+        state.get("links", {}).pop(args[1], None)
+    elif args == ["disable"]:
+        for key in ("names", "failures", "until", "rejected"):
+            state.pop(key, None)
+    else:
+        die("используйте sni reserve enable|disable|follow|unfollow|tick|status")
+    save(RESERVE, state)
+    reserve_timer(bool(state.get("names") or state.get("links") or state.get("pending")))
+
+
 def cmd_sni(a):
+    if a and a[0] == "reserve":
+        return reserve_command(a[1:])
     if a and a[0] == "scan":
         cmd_sni_scan(a[1:])
         return

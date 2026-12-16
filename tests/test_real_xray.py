@@ -45,6 +45,21 @@ def main():
         # Also validate a real SNI configuration change without testing remote TLS.
         ex.sni_set("new.example", no_check=True, keep_old=True)
         assert ex.current_sni(ex.load(ex.BASE)["inbounds"][0]["streamSettings"]["realitySettings"]) == "new.example"
+        # Simulate TLS results, but use the real Xray validator on switch and rollback.
+        ex.RESERVE = str(Path(temp) / "reserve.state")
+        state = {"names": ["new.example", "backup.example", "third.example"], "failures": 1}
+        before = ex.load(ex.BASE)
+        results = iter([False, True, False])
+        ex.reserve_ok = lambda domain: next(results)
+        try:
+            ex.reserve_local_tick(state)
+            raise AssertionError("post-check failure ignored")
+        except RuntimeError:
+            assert ex.load(ex.BASE) == before
+        ex.reserve_ok = lambda domain: domain != "new.example"
+        ex.reserve_local_tick(state)
+        assert ex.current_sni(ex.reserve_local()[2]) == "third.example"
+        print("Real Xray: reserve switch and rollback configurations passed")
         print(version)
         print("Real Xray: binding, reset and SNI configuration checks passed (offline)")
 

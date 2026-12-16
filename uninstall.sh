@@ -23,6 +23,9 @@ if [ -f "$STATE" ]; then
   mapfile -t RULES < <(sed -n 's/^ufw=//p' "$STATE")
 fi
 
+systemctl disable --now pereprava-sni.timer >/dev/null 2>&1 || true
+systemctl stop pereprava-sni.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/pereprava-sni.{timer,service} /usr/local/etc/xray/pereprava-reserve.json{,.lock}
 systemctl disable --now xray >/dev/null 2>&1 || true
 # Наши дополнения к службе убираем всегда; саму службу и программу — только если ставили их мы.
 rm -rf /etc/systemd/system/xray.service.d /etc/systemd/system/xray@.service.d
