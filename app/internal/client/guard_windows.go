@@ -46,6 +46,10 @@ func (g *windowsGuard) add(r *wf.Rule) error {
 }
 
 func OpenGuard(ep netip.AddrPort) (Guard, error) {
+	return openWindowsGuard(guardRules(ep))
+}
+
+func openWindowsGuard(rules []*wf.Rule) (Guard, error) {
 	id, err := windows.GenerateGUID()
 	if err != nil {
 		return nil, err
@@ -69,7 +73,7 @@ func OpenGuard(ep netip.AddrPort) (Guard, error) {
 	if err = s.AddSublayer(&wf.Sublayer{ID: g.sub, Name: "Pereprava Kill Switch", Weight: 0x7fff}); err != nil {
 		return nil, err
 	}
-	for _, r := range guardRules(ep) {
+	for _, r := range rules {
 		if err = g.add(r); err != nil {
 			return nil, err
 		}

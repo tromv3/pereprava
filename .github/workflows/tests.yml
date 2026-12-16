@@ -99,6 +99,15 @@ jobs:
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - run: go vet ./...
       - run: go test ./internal/client -run WindowsGuard -v -count=1
+      - name: Windows TUN and REALITY on isolated test routes
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/xray.zip"
+          curl.exe -fsSL --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip -o $zip
+          if ((Get-FileHash $zip).Hash -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP/pp-xray"
+          $env:PP_TUN_DIR = "$env:RUNNER_TEMP/pp-xray"
+          go test ./internal/client -run TestWindowsRealTunnel -v -count=1 -timeout 120s
       - run: go test ./... -count=1
 
   app-linux:
