@@ -120,15 +120,20 @@ func (w *linkWatch) observe(now time.Time, current string, ok bool) bool {
 }
 
 func (a *App) watchClient(stop <-chan struct{}) {
+	resume, unregister := resumeEvents()
+	defer unregister()
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	var syncAt, retryAt time.Time
 	var watch linkWatch
 	var generation uint64
 	for {
+		resumed := false
 		select {
 		case <-stop:
 			return
+		case <-resume:
+			resumed = true
 		case <-tick.C:
 		}
 		cs := &a.client
@@ -139,10 +144,14 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		cs.opMu.Unlock()
 		now := time.Now()
 		if !running {
-			if waiting && !now.Before(retryAt) {
+			if waiting && (resumed || !now.Before(retryAt)) {
 				retryAt = now.Add(time.Minute)
 				a.retryStopped(id)
 			}
+			continue
+		}
+		if resumed {
+			a.refreshRunning(req, id, true)
 			continue
 		}
 		current := localNetworks()

@@ -110,10 +110,30 @@ func TestLocalXrayRecovery(t *testing.T) {
 	if !watch.observe(now.Add(2*time.Minute), "ethernet", true) {
 		t.Fatal("wake missed")
 	}
-	a.refreshRunning(req, repaired, true)
+	// Drive the real monitor callback without suspending the test machine.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { defer close(done); a.watchClient(stop) }()
+	powerEvent(0, resumeAutomatic, 0)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cs.opMu.Lock()
+		changed := cs.generation != repaired
+		cs.opMu.Unlock()
+		if changed {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	close(stop)
+	<-done
 	cs.opMu.Lock()
+	previous := repaired
 	repaired = cs.generation
 	cs.opMu.Unlock()
+	if repaired == previous {
+		t.Fatal("Windows wake notification was not handled")
+	}
 	check("resume event")
 	// Force configuration failure after stopping the runner. The last
 	// working profile must remain available until a retry or manual stop.

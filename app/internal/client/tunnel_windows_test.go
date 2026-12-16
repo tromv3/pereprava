@@ -68,7 +68,10 @@ func testWire(t *testing.T, dir string) func() int {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if bytes.Contains(b, []byte("ppguard")) {
+			// A blocked DNS-over-TCP connection must not even put a SYN on the wire.
+			tcp4 := len(b) >= 40 && b[0]>>4 == 4 && b[9] == 6 && b[19] == 90
+			tcp6 := len(b) >= 60 && b[0]>>4 == 6 && b[6] == 6 && b[39] == 0x90
+			if tcp4 || tcp6 || bytes.Contains(b, []byte("ppguard")) {
 				n++
 			}
 		}
@@ -97,9 +100,29 @@ func TestWindowsRealTunnel(t *testing.T) {
 			if (n > 0) != want {
 				t.Fatalf("%s: expected delivery=%t, write=%v", addr, want, err)
 			}
+			drain()
+			conn, _ := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+			if conn != nil {
+				conn.Close()
+			}
+			n = drain()
+			t.Logf("wire TCP %s packets=%d", addr, n)
+			if (n > 0) != want {
+				t.Fatalf("TCP %s: expected delivery=%t", addr, want)
+			}
 		}
 	}
 	probe(true)
+	existing, err := net.Dial("udp6", "[2001:db8:99::90]:18437")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer existing.Close()
+	existing.Write([]byte("ppguard-before"))
+	time.Sleep(100 * time.Millisecond)
+	if drain() == 0 {
+		t.Fatal("old socket control failed")
+	}
 	exe := filepath.Join(dir, ExeName)
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -206,10 +229,19 @@ func TestWindowsRealTunnel(t *testing.T) {
 		core.mu.Lock()
 		proc, done := core.cmd.Process, core.done
 		core.mu.Unlock()
+		drain()
+		existing.Write([]byte("ppguard-active"))
 		if err = proc.Kill(); err != nil {
 			t.Fatal(err)
 		}
+		for j := 0; j < 40; j++ {
+			existing.Write([]byte("ppguard-crash"))
+			time.Sleep(10 * time.Millisecond)
+		}
 		<-done
+		if drain() != 0 {
+			t.Fatal("existing socket bypassed the filter during crash")
+		}
 		probe(false)
 	}
 	if err = guard.Close(); err != nil {
