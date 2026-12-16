@@ -241,6 +241,13 @@ func TestRunUploadSudo(t *testing.T) {
 	if s.in[cmd] != "s3cret\n" {
 		t.Fatalf("stdin sudo: %q", s.in[cmd])
 	}
+	if _, err := su.RunPrivate(ctx, "follow", "private-url\n"); err != nil {
+		t.Fatal(err)
+	}
+	cmd = s.cmds[len(s.cmds)-1]
+	if strings.Contains(cmd, "private-url") || s.in[cmd] != "s3cret\nprivate-url\n" {
+		t.Fatal("private input not isolated")
+	}
 	if _, err := su.Run(ctx, "plain", false, nil); err != nil {
 		t.Fatal(err)
 	}

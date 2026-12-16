@@ -19,6 +19,7 @@ async function main(){
    section('async function showLink','const DISABLED_NAMES'),
    section('function usersPanel','// --- Встроенный клиент'),
    `
+   const beginOperation=()=>()=>{}, viewing=()=>false;
    let current={installed:false}, issued=0;
    const server={id:'a',host:'192.0.2.1',name:'test'};
    const formatBytes=n=>String(n);

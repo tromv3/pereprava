@@ -1,6 +1,7 @@
 import './style.css';
+import {reservePanel} from './reserve';
 import {
-  InstallSubscriptions, SubscriptionPanel,
+  InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole,
   AddDirect, AddExit, AddUser, AllowBridgeOnExit, BackupServer, ChooseBackupOpen, ChooseBackupSave, AutoExit, ChangeBuiltin, CheckExits, CheckReach, CheckSNI, DeleteServer, ExitLink, Health, Install, ListBuiltin, ListExits,
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
@@ -811,6 +812,7 @@ function renderServerBody(body, server, st, updateHost = false) {
         : [st.bridge_user && exitInfoPanel(server, st), usersPanel(server, st, feeds), migratePanel(server, st)].filter(Boolean);
   if (st.installed) {
     panels.splice(st.mode==='bridge'?2:1,0,feeds.panel);
+    panels.push(reservePanel(server,st,{h,Reserve,CheckSNI,ListExits,confirmDialog,beginOperation,withHost,servers:state.servers,msg}));
     panels.push(maintenancePanel(server, st));
   } else panels.push(feeds.panel);
   const fold = panel => {
@@ -880,16 +882,21 @@ function maintenancePanel(server, st) {
     if (!paths || !paths.length) return;
     run(geoFileBtn, () => UpdateGeodataFromFiles(server.id, paths), () => { log.textContent += 'Готово.\n'; });
   });
-  const uninstallBtn = h('button', { class: 'danger' }, 'Снять настройку');
+  const uninstallBtn = h('button', { class: 'danger' }, 'Очистить VPS…');
+  const roleForm = h('div');
+  const changeBtn = h('button', {onclick:()=>{
+    if(roleForm.childElementCount) { roleForm.replaceChildren(); changeBtn.textContent='Изменить роль…'; return; }
+    roleForm.append(installPanel(server,st,true));
+    changeBtn.textContent='Отменить смену роли';
+  }},'Изменить роль…');
   uninstallBtn.addEventListener('click', async () => {
     const lost = st.mode === 'exit'
       ? 'Мост, который ходит через этот выход, потеряет его.'
       : 'Все выданные ссылки перестанут работать, пользователи и выходы будут удалены.';
-    const ok = await confirmDialog('Снять настройку с сервера?',
-      `С сервера будут удалены Xray, его настройки и файлы со ссылками и ключами. ${lost} Отменить это нельзя: после повторной установки ссылки будут другими.`,
-      'Снять настройку');
+    const ok = await confirmDialog('Очистить VPS «'+server.name+'»?',
+      `${server.host}. ${cleanupWarning} ${lost}`, 'Удалить настройку и подписки');
     if (!ok) return;
-    run(uninstallBtn, () => Uninstall(server.id), () => openServer(server.id));
+    run(uninstallBtn, () => Uninstall(server.id), () => viewing(server.id) && openServer(server.id));
   });
   const xrayBtn = h('button', {}, 'Обновить Xray');
   const xrayInfo = h('p', { class: 'hint', style: 'margin-bottom:8px' });
@@ -1018,18 +1025,21 @@ function maintenancePanel(server, st) {
   if (toolOutdated) buttons.push(toolBtn);
   buttons.push(sniBtn);
   if (st.mode !== 'exit') buttons.push(saveBtn, restoreBtn);
-  buttons.push(uninstallBtn);
+  buttons.push(uninstallBtn,changeBtn);
 
   return h('div', { class: 'panel' }, h('h3', {}, 'Обслуживание'), errorBox, xrayInfo,
     st.mode !== 'exit' && h('p', { class: 'hint', style: 'margin-bottom:8px' },
       'Списки сайтов и адресов (geosite, geoip) обычно обновляются на сервере раз в неделю. Если серверу недоступен GitHub, обновляйте их отсюда.'),
     toolOutdated && h('p', { class: 'hint', style: 'margin-bottom:8px' },
       'На сервере старая версия exitctl. Приложению она не мешает, но в консоли сервера будут старые команды.'),
-    h('div', { class: 'row' }, buttons.filter((b) => !fileButtons.includes(b))),
+    h('div', { class: 'row' }, buttons.filter((b) => !fileButtons.includes(b) && b!==uninstallBtn && b!==changeBtn)),
+    h('details',{},h('summary',{},'Установка из файлов'),
     h('p', { class: 'hint', style: 'margin:10px 0 6px' },
       'Если GitHub не отвечает, приложение возьмёт последние Xray и списки, сохранённые на этом компьютере. '
       + 'Если их нет, скачайте файлы любым способом и выберите их здесь.'),
-    h('div', { class: 'row' }, fileButtons), updateHelp(st), log);
+    h('div', { class: 'row' }, fileButtons), updateHelp(st)), log,
+    h('details',{},h('summary',{},'Роль и очистка VPS'),h('p',{class:'hint'},cleanupWarning),
+      h('div',{class:'row'},changeBtn,uninstallBtn),roleForm));
 }
 
 // Кнопка для установки без GitHub: архив Xray сохраняется на компьютере, после чего установку повторяют.
@@ -1435,9 +1445,11 @@ const MODE_HINTS = {
   exit: 'Сервер за рубежом, через который мост выпускает трафик. Порт для подключений будет открыт только для адреса моста.',
 };
 
-function installPanel(server, st) {
+const cleanupWarning = 'Будут удалены настройки Переправы, пользователи, выходы, резерв SNI и подписки PP1 этой панели. Ранее установленный Xray останется. Пакеты и настройки без сохранённого исходного состояния могут остаться. Сохраните резервную копию заранее. Автоматического отката нет.';
+function installPanel(server, st, changing=false) {
   let chosen = null;
-  const allowed = Object.keys(MODE_NAMES).filter((m) => st.capabilities?.[m]);
+  const allowed = Object.keys(MODE_NAMES).filter((m) => st.capabilities?.[m] && (!changing || m!==st.mode));
+  if(changing && !allowed.length) return h('p',{class:'hint'},'Для текущей сети нет другой доступной роли.');
   if (!allowed.length) {
     return h('div', { class: 'panel' }, h('h3', {}, 'Настройка'),
       h('div', { class: 'error' }, 'С этого сервера нет связи ни с зарубежными адресами, ни с ya.ru, поэтому настроить его нельзя. Проверьте сеть сервера и нажмите «Обновить».'));
@@ -1452,7 +1464,8 @@ function installPanel(server, st) {
 
   // Порт для клиентов (у выхода — для моста). Если 443 занят, предлагаем свободный.
   const tcpBusy = new Map((st.listening || []).filter((l) => l.proto === 'tcp').map((l) => [l.port, l.process || 'другая программа']));
-  const freePort = [443, 8443, 2053, 2083, 2087, 2096, 9443].find((p) => !tcpBusy.has(p) && p !== server.port) || 8443;
+  if(changing) tcpBusy.delete(st.port);
+  const freePort = (changing && st.port) || [443, 8443, 2053, 2083, 2087, 2096, 9443].find((p) => !tcpBusy.has(p) && p !== server.port) || 8443;
   const portInput = h('input', { type: 'number', min: 1, max: 65535, value: freePort, style: 'width:110px' });
   const portNote = h('p', { class: 'hint' });
   const showPort = () => {
@@ -1613,18 +1626,24 @@ function installPanel(server, st) {
     const fw = st.ufw === 'active'
       ? `В файрвол ufw добавятся правила: порт SSH ${server.port} и ${ports}; остальные правила не меняются.`
       : `Будет включён файрвол ufw: открыты останутся порт SSH ${server.port}, ${ports} и порты, которые уже слушают программы на сервере.`;
-    const ok = await confirmDialog(`Настроить как: ${MODE_NAMES[mode]}?`,
+    const ok = changing ? await confirmDialog(server.name+' · '+MODE_NAMES[st.mode]+' → '+MODE_NAMES[mode],
+      server.host+' · '+ports+' · '+chosen+'. '+cleanupWarning+' При сбое новой установки сервер может остаться без VPN.', 'Снять старую роль и установить новую') : await confirmDialog(`Настроить как: ${MODE_NAMES[mode]}?`,
       `На сервер будут установлены Xray и пакеты. ${fw} Программы и настройки, которые уже есть на сервере, установка не трогает. SNI: ${chosen}`,
       'Установить');
     if (!ok) return;
     errorBox.replaceChildren();
+    const finish=beginOperation(server.id,'maintenance',changing?'Изменение роли':'Установка');
+    if(!finish)return;
     startLog();
     installBtn.disabled = true;
     scanBtn.disabled = true;
     try {
-      await Install(server.id, mode, chosen, bridgeIp.value, countryField.value, Number(portInput.value));
-      openServer(server.id);
+      if(changing) await ChangeRole(server.id,st.mode,mode,chosen,bridgeIp.value,countryField.value,port);
+      else await Install(server.id, mode, chosen, bridgeIp.value, countryField.value, port);
+      finish();
+      if(viewing(server.id)) openServer(server.id);
     } catch (e) {
+      finish(e);
       showError(e);
       if (msg(e).includes('Xray из файла')) errorBox.append(xrayImportButton());
       installBtn.disabled = false;

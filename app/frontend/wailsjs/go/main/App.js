@@ -30,6 +30,10 @@ export function ChangeBuiltin(arg1, arg2, arg3) {
   return window['go']['main']['App']['ChangeBuiltin'](arg1, arg2, arg3);
 }
 
+export function ChangeRole(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['main']['App']['ChangeRole'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
 export function CheckExits(arg1) {
   return window['go']['main']['App']['CheckExits'](arg1);
 }
@@ -176,6 +180,10 @@ export function RemoveExit(arg1, arg2) {
 
 export function RemoveUser(arg1, arg2) {
   return window['go']['main']['App']['RemoveUser'](arg1, arg2);
+}
+
+export function Reserve(arg1, arg2, arg3) {
+  return window['go']['main']['App']['Reserve'](arg1, arg2, arg3);
 }
 
 export function ResetUserTraffic(arg1, arg2) {

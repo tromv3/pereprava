@@ -129,6 +129,21 @@ class Reserve(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.dispatch("enable", names[0], names[0], names[2])
 
+    def test_ui_checks_and_history(self):
+        ex.reserve_ok.side_effect = lambda name: name != names[1]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.dispatch("check", "--json")
+        status = json.loads(out.getvalue())
+        self.assertEqual(status["active"], names[0])
+        self.assertFalse(status["checks"][names[1]]["ok"])
+        self.assertEqual(status["history"][0]["event"], "enable")
+        ex.restart_xray.assert_not_called()
+        for i in range(50):
+            ex.reserve_event(status, "test", name=str(i))
+        self.assertEqual(len(status["history"]), 40)
+        self.assertEqual(status["history"][0]["name"], "10")
+
     def test_publisher_reports_partial_failure(self):
         private = Path(ex.CONF_DIR) / "private"
         private.mkdir()

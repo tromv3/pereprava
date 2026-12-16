@@ -124,9 +124,13 @@ if ! command -v xray >/dev/null; then
   bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
 fi
 
-grep -q "tcp_congestion_control=bbr" /etc/sysctl.conf || \
-  printf "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n" >> /etc/sysctl.conf
-sysctl -p >/dev/null || true
+if ! grep -qs "tcp_congestion_control=bbr" /etc/sysctl.conf && [ ! -e /etc/sysctl.d/99-pereprava.conf ]; then
+  state_set old_qdisc "$(sysctl -n net.core.default_qdisc 2>/dev/null || true)"
+  state_set old_cc "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
+  printf "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n" > /etc/sysctl.d/99-pereprava.conf
+  state_set sysctl_hash "$(sha256sum /etc/sysctl.d/99-pereprava.conf | cut -d' ' -f1)"
+  sysctl -p /etc/sysctl.d/99-pereprava.conf >/dev/null || true
+fi
 
 install -m 755 "$HERE/exitctl" /usr/local/bin/exitctl
 

@@ -17,6 +17,8 @@ export function BackupServer(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ChangeBuiltin(arg1:string,arg2:string,arg3:string):Promise<any>;
 
+export function ChangeRole(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string,arg7:number):Promise<void>;
+
 export function CheckExits(arg1:string):Promise<any>;
 
 export function CheckReach(arg1:string,arg2:string):Promise<any>;
@@ -90,6 +92,8 @@ export function RemoveDirect(arg1:string,arg2:string):Promise<void>;
 export function RemoveExit(arg1:string,arg2:string):Promise<void>;
 
 export function RemoveUser(arg1:string,arg2:string):Promise<void>;
+
+export function Reserve(arg1:string,arg2:string,arg3:Array<string>):Promise<any>;
 
 export function ResetUserTraffic(arg1:string,arg2:string):Promise<any>;
 

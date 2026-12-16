@@ -1307,6 +1307,17 @@ def reserve_ok(domain):
     return sni_check(domain, detect_server_ip(), 2)["verdict"] in ("ok", "warn")
 
 
+def reserve_event(state, event, **fields):
+    state["history"] = (state.get("history", []) + [
+        dict(at=int(time.time()), event=event, **fields)])[-40:]
+
+
+def reserve_probe(state, domain):
+    ok = reserve_ok(domain)
+    state.setdefault("checks", {})[domain] = {"ok": ok, "at": int(time.time())}
+    return ok
+
+
 def reserve_publish():
     # panel.py takes the publisher lock and invokes exitctl, so never hold state_lock here.
     if not os.path.exists(PP_ROOT + "/private/config.json"):
@@ -1323,7 +1334,7 @@ def reserve_local_tick(state):
     current = current_sni(rs)
     if current not in names:
         die("SNI изменён вручную, настройте резерв заново")
-    if reserve_ok(current):
+    if reserve_probe(state, current):
         state["failures"] = 0
         save(RESERVE, state)
         return
@@ -1336,7 +1347,7 @@ def reserve_local_tick(state):
     # A target that failed after activation must not starve the other spare.
     candidates.sort(key=lambda name: name == state.get("rejected"))
     for candidate in candidates:
-        if not reserve_ok(candidate):
+        if not reserve_probe(state, candidate):
             continue
         previous = json.loads(json.dumps(config))
         for key in ("target", "dest"):
@@ -1350,10 +1361,11 @@ def reserve_local_tick(state):
         try:
             apply(config, exits, path if exits is None else None)
             activated = True
-            if current_sni(reserve_local()[2]) != candidate or not reserve_ok(candidate):
+            if current_sni(reserve_local()[2]) != candidate or not reserve_probe(state, candidate):
                 raise RuntimeError("повторная проверка не прошла")
             updated = dict(state, failures=0, until=int(time.time()) + 300, pending=True)
             updated.pop("rejected", None)
+            reserve_event(updated, "switch", old=current, new=candidate)
             save(RESERVE, updated)
             state.clear()
             state.update(updated)
@@ -1361,15 +1373,21 @@ def reserve_local_tick(state):
             if activated:
                 apply(previous, exits, path if exits is None else None)
             state["rejected"] = candidate
+            reserve_event(state, "rollback", old=current, new=candidate)
             save(RESERVE, state)
             raise
         print(f"SNI: {current} → {candidate}")
         return
+    if not state.get("history") or state["history"][-1]["event"] != "outage":
+        reserve_event(state, "outage", old=current)
+    save(RESERVE, state)
     die("нет доступных кандидатов, конфигурация сохранена")
 
 
 def reserve_fetch(profile):
-    binary = "/usr/local/bin/pp-sub"
+    binary = "/opt/pereprava-sni/pp-sub"
+    if not os.path.isfile(binary):
+        binary = "/usr/local/bin/pp-sub"
     if not os.path.isfile(binary):
         binary = PP_ROOT + "/pp-sub"
     result = subprocess.run([binary, "fetch"], input=json.dumps(profile), capture_output=True,
@@ -1395,6 +1413,7 @@ def reserve_bridge(name, profile):
         die("подписка содержит неверный SNI")
     if actual.get("serverName") != domain:
         exit_sni_outbound(name, domain)
+        return actual.get("serverName"), domain
 
 
 def reserve_tick(state):
@@ -1416,7 +1435,9 @@ def reserve_tick(state):
         try:
             updated = reserve_fetch(profile)
             with state_lock():
-                reserve_bridge(name, updated)
+                change = reserve_bridge(name, updated)
+            if change:
+                reserve_event(state, "bridge", name=name, old=change[0], new=change[1])
             state["links"][name] = updated
             save(RESERVE, state)
         except (Exception, SystemExit):
@@ -1433,22 +1454,35 @@ def reserve_command(args):
 
 
 def reserve_dispatch(args, state):
+    if args and args[-1] == "--json":
+        with contextlib.redirect_stdout(sys.stderr):
+            reserve_dispatch(args[:-1], state)
+        return reserve_dispatch(["status"], state)
     if args == ["tick"]:
         return reserve_tick(state)
     if args == ["status"]:
         report = {**state, "links": list(state.get("links", {}))}
+        if state.get("names") or report["links"]:
+            report["timer"] = run_text("systemctl", "is-active", RESERVE_UNIT + ".timer") == "active"
         if state.get("names"):
             report["active"] = current_sni(reserve_local()[2])
         print(json.dumps(report, ensure_ascii=False))
+        return
+    if args == ["check"]:
+        for domain in state.get("names", []):
+            reserve_probe(state, domain)
+        save(RESERVE, state)
         return
     if len(args) == 4 and args[0] == "enable":
         names = [normalize_domain(d) for d in args[1:]]
         if not all(names) or len(set(names)) != 3 or current_sni(reserve_local()[2]) != names[0]:
             die("укажите текущий SNI и два разных резервных домена")
-        if not all(reserve_ok(n) for n in names):
+        state["checks"] = {}
+        if not all(reserve_probe(state, n) for n in names):
             die("не все кандидаты прошли проверку")
         state.pop("rejected", None)
         state.update(names=names, failures=0, until=0)
+        reserve_event(state, "enable", new=names[0])
     elif len(args) == 2 and args[0] == "follow" and clean_name(args[1]) == args[1] and args[1]:
         import getpass
         source = getpass.getpass("PP1: ") if sys.stdin.isatty() else sys.stdin.readline(2049).strip()
@@ -1457,10 +1491,13 @@ def reserve_dispatch(args, state):
         with state_lock():
             reserve_bridge(args[1], profile)
         state.setdefault("links", {})[args[1]] = profile
+        reserve_event(state, "follow", name=args[1])
     elif len(args) == 2 and args[0] == "unfollow":
         state.get("links", {}).pop(args[1], None)
+        reserve_event(state, "unfollow", name=args[1])
     elif args == ["disable"]:
-        for key in ("names", "failures", "until", "rejected"):
+        reserve_event(state, "disable")
+        for key in ("names", "failures", "until", "rejected", "checks"):
             state.pop(key, None)
     else:
         die("используйте sni reserve enable|disable|follow|unfollow|tick|status")

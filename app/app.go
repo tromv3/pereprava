@@ -1279,7 +1279,52 @@ func parsePoll(out string) pollState {
 	return st
 }
 
-// Uninstall снимает установку: Xray, конфиги, ссылки и правила файрвола для 443.
+// ChangeRole validates the requested setup before removing the old installation.
+func (a *App) ChangeRole(id, previous, mode, sni, bridgeIP, country string, port int) error {
+	if !reDomain.MatchString(sni) || strings.ContainsAny(sni, ":/") {
+		return errors.New("проверьте домен до смены роли")
+	}
+	srv, err := a.store.Get(id)
+	if err != nil {
+		return err
+	}
+	if _, err := setupCommand("", mode, sni, bridgeIP, country, srv.Port, port); err != nil {
+		return err
+	}
+	data, err := a.Status(id)
+	if err != nil {
+		return err
+	}
+	st, _ := data.(map[string]any)
+	if previous == mode || st["mode"] != previous || st["installed"] != true || st["foreign_xray"] == true {
+		return errors.New("роль сервера изменилась, обновите карточку")
+	}
+	if err := modeAllowed(st, mode); err != nil {
+		return err
+	}
+	if old, _ := st["port"].(float64); int(old) != port {
+		if _, busy := portBusy(st, port); busy {
+			return errors.New("порт уже занят")
+		}
+	}
+	check, err := a.CheckSNI(id, sni)
+	if err != nil {
+		return err
+	}
+	rep, _ := check.(map[string]any)
+	if rep["verdict"] != "ok" && rep["verdict"] != "warn" {
+		return errors.New("SNI не прошёл проверку, прежняя роль сохранена")
+	}
+	if err := a.Uninstall(id); err != nil {
+		return err
+	}
+	if err := a.Install(id, mode, sni, bridgeIP, country, port); err != nil {
+		return fmt.Errorf("прежняя роль снята. Обновите карточку и повторите установку: %w", err)
+	}
+	return nil
+}
+
+// Uninstall снимает установку по сохранённому состоянию.
 func (a *App) Uninstall(id string) error {
 	c, err := a.connect(id)
 	if err != nil {

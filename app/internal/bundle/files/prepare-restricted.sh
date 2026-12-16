@@ -24,7 +24,8 @@ if ! apt_hosts_ok; then
   echo "Обычные репозитории недоступны, переключаю apt на mirror.yandex.ru"
   for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
     [ -f "$f" ] || continue
-    [ -f "$f.vless-bak" ] || cp -p "$f" "$f.vless-bak"
+    fresh=0
+    if [ ! -e "$f.vless-bak" ]; then cp -p "$f" "$f.vless-bak"; fresh=1; fi
     sed -i -E \
       -e 's#https?://deb\.debian\.org/debian-security#http://mirror.yandex.ru/debian-security#g' \
       -e 's#https?://security\.debian\.org(/debian-security)?#http://mirror.yandex.ru/debian-security#g' \
@@ -32,6 +33,7 @@ if ! apt_hosts_ok; then
       -e 's#https?://([a-z]+\.)?archive\.ubuntu\.com/ubuntu#http://mirror.yandex.ru/ubuntu#g' \
       -e 's#https?://security\.ubuntu\.com/ubuntu#http://mirror.yandex.ru/ubuntu#g' \
       "$f"
+    if [ "$fresh" = 1 ]; then sha256sum "$f" "$f.vless-bak" > "$f.pereprava-sha256"; fi
   done
 fi
 

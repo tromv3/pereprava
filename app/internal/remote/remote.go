@@ -209,6 +209,16 @@ func (c *Client) RunResult(ctx context.Context, cmd string, root bool, onLog fun
 	return c.exec(ctx, cmd, stdin, nil, onLog)
 }
 
+// RunPrivate sends input over SSH without argv, terminal echo or log callbacks.
+func (c *Client) RunPrivate(ctx context.Context, cmd, input string) (Result, error) {
+	cmd, password := c.wrapRoot(cmd)
+	var stdin io.Reader = strings.NewReader(input)
+	if password != nil {
+		stdin = io.MultiReader(password, stdin)
+	}
+	return c.exec(ctx, cmd, stdin, nil, nil)
+}
+
 // Upload записывает файл от имени пользователя SSH.
 func (c *Client) Upload(ctx context.Context, path string, data []byte, mode string) error {
 	cmd := "cat > " + Quote(path) + " && chmod " + mode + " " + Quote(path)

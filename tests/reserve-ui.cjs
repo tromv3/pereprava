@@ -1,0 +1,36 @@
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright-core');
+(async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});
+try{const p=await browser.newPage();p.setDefaultTimeout(3000);const errors=[];p.on('pageerror',e=>errors.push(e.message));
+await p.route('http://localhost/**',r=>r.fulfill({contentType:'text/html',body:'<div id="app"></div>'}));await p.goto('http://localhost/');
+await p.evaluate(()=>{
+window.runtime=new Proxy({},{get:()=>()=>{}});
+window.go={main:{App:new Proxy({
+ListServers:()=>[{id:'a',name:'Bridge',host:'a'},{id:'b',name:'Выход',host:'b'}],
+Status:id=>({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
+ExitLink:()=> 'vless://fixture',CheckReach:()=>{throw Error('SSH')},ListExits:()=>({exits:[{name:'nl',address:'b',port:443}]}),
+CheckExits:()=>[{name:'nl',ok:true}],CheckSNI:(id,domain)=>({domain,verdict:'ok',checks:[],details:{tcp_ms:domain==='c.test'?5:15}}),
+Reserve:(id,action,params)=>{(window.calls??=[]).push([action,...params]);return {names:action==='enable'?params:[],links:action==='follow'?['nl']:[],history:[{event:'switch',old:'old',new:'new',at:10}]}},
+ChangeRole:(...args)=>{window.role=args},Uninstall:()=>{window.cleanup=true},SubscriptionPanel:()=>({active:false,installed:false})},{get:(t,k)=>async(...args)=>t[k]?t[k](...args):[]})}};
+});
+const fs=require('fs');const dir='app/frontend/dist/assets/';
+await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
+const click=t=>p.getByText(t,{exact:true}).first().click();
+const open=async()=>{await p.locator('.server-item').filter({hasText:'Bridge'}).click();await click('Обслуживание');await click('Роль и очистка VPS')};
+await p.locator('.server-item').filter({hasText:'Bridge'}).click();
+await click('Резерв SNI');
+await click('Автоподбор из разрешённых доменов');
+await p.locator('textarea[aria-label]').fill('b.test c.test d.test');await click('Подобрать из списка');
+await p.waitForFunction(()=>document.querySelector('[aria-label="Резерв 1"]').value==='c.test');
+await click('Включить резерв');await click('Применить');await click('История · 1');
+assert.match(await p.locator('.reserve').innerText(),/old → new/);
+await click('Привязать');await click('Связать');await click('Отвязать');await p.getByRole('button',{name:'Отвязать',exact:true}).last().click();
+assert.deepEqual(await p.evaluate(()=>window.calls),[['status'],['enable','example.org','c.test','b.test'],['follow','nl','b'],['unfollow','nl']]);
+await click('Обслуживание');await click('Роль и очистка VPS');await click('Очистить VPS…');await click('Отмена');
+assert.equal(await p.evaluate(()=>!!window.cleanup),false);
+await click('Изменить роль…');await p.getByPlaceholder('example.com',{exact:true}).fill('valid.test');
+await p.getByRole('button',{name:'Проверить',exact:true}).last().click();
+await click('Установить');await click('Снять старую роль и установить новую');
+await p.waitForFunction(()=>window.role);assert.deepEqual((await p.evaluate(()=>window.role)).slice(0,4),['a','bridge','simple','valid.test']);
+assert.deepEqual(errors,[]);console.log('PASS reserve, links, history, cleanup cancel, change role');
+}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1})
