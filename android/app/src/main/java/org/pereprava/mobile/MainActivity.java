@@ -533,7 +533,17 @@ public class MainActivity extends Activity {
         }
         catch(Exception e) { status.setText("Сохранённый профиль недоступен. Можно удалить и импортировать заново."); }
     }
-    private void launchVPN() { startForegroundService(new Intent(this,PerepravaVpnService.class).setAction(PerepravaVpnService.START)); }
+    private void launchVPN() {
+        startForegroundService(new Intent(this,PerepravaVpnService.class).setAction(PerepravaVpnService.START));
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            android.content.SharedPreferences prefs = getSharedPreferences("notifications", MODE_PRIVATE);
+            if (!prefs.getBoolean("asked", false)) {
+                prefs.edit().putBoolean("asked", true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 503);
+            }
+        }
+    }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) { super.onActivityResult(requestCode,resultCode,data); if (requestCode == 101 && resultCode == RESULT_OK && data != null && data.getData() != null) readImage(data.getData());
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) launchVPN(); }
     @Override protected void onResume() { super.onResume(); handler.post(monitor); }

@@ -431,6 +431,38 @@ function goHome() {
   renderEmpty();
 }
 
+const operations = new Map();
+function operationRow(id) {
+  const box = h('div', { role:'status', 'aria-live':'polite' });
+  const list = operations.get(id) || new Map();
+  operations.set(id, list);
+  list.box = box;
+  paintOperations(list);
+  return box;
+}
+function paintOperations(list) {
+  list.box.replaceChildren(...Array.from(list, ([key, op]) =>
+    h('div', { class: op.error ? 'error' : 'notice' },
+      op.running ? h('progress', { style:'width:60px;margin-right:8px' }) : '',
+      op.time + ' · ' + op.label + (op.running ? '' : op.error ? ' · Ошибка. ' + op.error : ' · Готово'),
+      !op.running && h('button', { style:'margin-left:10px', onclick:()=>{
+        list.delete(key); paintOperations(list);
+      } }, 'Скрыть'))));
+}
+function beginOperation(id, key, label) {
+  const list = operations.get(id);
+  if (list.get(key)?.running) return null;
+  const op = { label, running:true, time:new Date().toLocaleTimeString() };
+  list.set(key, op);
+  paintOperations(list);
+  return (error, note) => {
+    op.running = false;
+    if (note) op.label = note;
+    op.error = error ? msg(error) : '';
+    paintOperations(list);
+  };
+}
+const viewing = id => state.selected === id && state.view === 'server';
 async function openServer(id, updateHost = false) {
   state.view = 'server';
   state.selected = id;
@@ -444,6 +476,7 @@ async function openServer(id, updateHost = false) {
         h('button', { onclick: () => openForm(server) }, 'Настройки'),
         h('button', { class: 'danger', onclick: () => removeServer(server) }, 'Убрать из списка'))),
     h('p', { class: 'subtitle' }, `${server.user}@${server.host}:${server.port}`),
+    operationRow(id),
     body,
   ]);
   try {
@@ -617,15 +650,20 @@ function subscriptionsPanel(server, st, updateHost) {
     current = await call(action);
     draw();
   };
-  async function run(text, task) {
+  async function run(text, task, passive = false) {
     if (busy) return;
+    const finish = passive ? () => {} : beginOperation(server.id, 'subscriptions', text);
+    if (!finish) return;
     busy = true;
     content.inert = true;
     message.replaceChildren(h('p', {class:'hint'}, text));
     try {
       const result = await task();
+      finish();
+      if (!passive && !panel.isConnected && viewing(server.id)) openServer(server.id);
       message.replaceChildren(result ? h('p', {class:'hint'},result) : '');
     } catch (e) {
+      finish(e);
       message.replaceChildren(h('div',{class:'error'},msg(e)),
         h('button',{onclick:()=>run('Проверка…',()=>refresh())},'Проверить состояние'));
     } finally { busy = false; content.inert = false; }
@@ -681,6 +719,8 @@ function subscriptionsPanel(server, st, updateHost) {
   }
 
   async function manage(name, disabled=false) {
+    const section = panel.closest('details');
+    if (section) section.open = true;
     panel.scrollIntoView({block:'nearest'});
     if (busy) return;
     if (!current?.installed) {
@@ -759,7 +799,7 @@ function subscriptionsPanel(server, st, updateHost) {
         h('span',{class:current.failed?.includes(name)||!current.users[name]?'fail':'hint'},!current.users[name]?'Приостановлена':current.failed?.includes(name)?'Ошибка обновления':'Опубликована'),
         h('button',{onclick:()=>manage(name)},'Управлять'))),controls);
   }
-  run('Проверяем сервис подписок…',()=>refresh(updateHost?'host':'status'));
+  run('Проверяем сервис подписок…',()=>refresh(updateHost?'host':'status'), !updateHost);
   return {panel,manage,reload:()=>run('Публикуем изменения…',()=>refresh('sync'))};
 }
 
@@ -773,7 +813,23 @@ function renderServerBody(body, server, st, updateHost = false) {
     panels.splice(st.mode==='bridge'?2:1,0,feeds.panel);
     panels.push(maintenancePanel(server, st));
   } else panels.push(feeds.panel);
-  body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st), networkPanel(st.network, server, st.interface_binding, st), ...panels].filter(Boolean));
+  const fold = panel => {
+    const title = panel?.querySelector('h3');
+    if (!title) return panel;
+    const summary = h('summary', { style:'cursor:pointer;font-weight:600;padding:12px 0' }, title.textContent);
+    title.remove();
+    const section = h('details', {}, summary, panel);
+    const key = 'section:' + server.id + ':' + title.textContent;
+    section.open = sessionStorage.getItem(key) === 'open';
+    section.addEventListener('toggle', () => {
+      if (section.isConnected) sessionStorage.setItem(key, section.open ? 'open' : 'closed');
+    });
+    return section;
+  };
+  const network = networkPanel(st.network, server, st.interface_binding, st);
+  body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st),
+    ...panels.map(p => p === feeds.panel || /^(Обслуживание|Перенос на другой сервер|Сайты напрямую)$/.test(p.querySelector('h3')?.textContent) ? fold(p) : p),
+    fold(network)].filter(Boolean));
   // Открытый сервер проверяем заново, если результат старше 5 минут.
   const hs = state.health[server.id];
   if (!hs || Date.now() - hs.at > 5 * 60 * 1000) checkHealth(server.id);
@@ -787,6 +843,8 @@ function maintenancePanel(server, st) {
   const locked = new Set();
   let busy = false;
   const run = async (btn, fn, after) => {
+    const finish = beginOperation(server.id, 'maintenance', btn.textContent);
+    if (!finish) return;
     errorBox.replaceChildren();
     log.hidden = false;
     log.textContent = '';
@@ -795,8 +853,10 @@ function maintenancePanel(server, st) {
     buttons.forEach((b) => { b.disabled = true; });
     try {
       await fn();
-      await after();
+      const note = await after();
+      finish(null, typeof note === 'string' ? note : '');
     } catch (e) {
+      finish(e);
       errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
     } finally {
       busy = false;
@@ -899,10 +959,14 @@ function maintenancePanel(server, st) {
       if (st.mode !== 'exit' && !picked.keepOld) {
         log.textContent += 'Выдайте новые ссылки: список пользователей → ссылка/QR.\n';
       }
+      let warning;
       try { await SubscriptionPanel(server.id,'sync',''); }
-      catch (e) { log.textContent += 'Публикация PP1 отложена. ' + msg(e); }
-      openServer(server.id);
-      if (st.mode === 'exit') await offerBridgeUpdate(server, picked.domain);
+      catch (e) { warning = 'SNI изменён, но публикация PP1 отложена. ' + msg(e); }
+      if (viewing(server.id)) openServer(server.id);
+      if (st.mode === 'exit' && viewing(server.id)) await offerBridgeUpdate(server, picked.domain);
+      if (warning) throw new Error(warning);
+      return st.mode === 'exit' && !viewing(server.id)
+        ? 'SNI выхода изменён. Проверьте настройки моста' : 'SNI изменён';
     });
   });
 
@@ -1314,13 +1378,19 @@ function exitsPanel(server) {
     errorBox.replaceChildren();
     const exitServer = state.servers.find((s) => s.id === source.value);
     source.value = '';
+    if (!exitServer) return;
+    source.disabled = addBtn.disabled = linkInput.disabled = true;
+    linkInput.value = '';
+    errorBox.replaceChildren(h('p', {class:'hint'}, 'Получаем ссылку выхода…'));
     try {
       linkInput.value = await withHost(exitServer.id, () => ExitLink(exitServer.id));
-      if (!nameInput.value) nameInput.value = exitServer.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
-      const rep = await CheckReach(server.id, exitServer.id);
-      if (!rep.ok) errorBox.replaceChildren(reachNotice(rep, 'Этот мост', `«${exitServer.name}»`));
+      if (!nameInput.value) nameInput.value = exitServer.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'exit-' + (state.servers.indexOf(exitServer) + 1);
+      // CheckReach tests SSH. CheckExits tests the actual VPN endpoint after AddExit.
+      errorBox.replaceChildren(h('p',{class:'pass'},'Ссылка получена. Нажмите «Добавить», чтобы мост проверил выход.'));
     } catch (e) {
-      showError(e);
+      showError(new Error('Не удалось получить ссылку выхода. ' + msg(e)));
+    } finally {
+      source.disabled = addBtn.disabled = linkInput.disabled = false;
     }
   });
 

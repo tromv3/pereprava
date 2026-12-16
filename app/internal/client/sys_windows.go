@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -68,7 +69,24 @@ func RestartAsAdmin() error {
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
 	file, _ := windows.UTF16PtrFromString(exe)
-	return windows.ShellExecute(0, verb, file, nil, nil, windows.SW_NORMAL)
+	args, _ := windows.UTF16PtrFromString("--wait-for-restart " + strconv.Itoa(os.Getpid()))
+	return windows.ShellExecute(0, verb, file, args, nil, windows.SW_NORMAL)
+}
+
+// The elevated TUN process must wait for the previous instance to release its mutex.
+func init() {
+	if len(os.Args) != 3 || os.Args[1] != "--wait-for-restart" {
+		return
+	}
+	pid, err := strconv.ParseUint(os.Args[2], 10, 32)
+	if err != nil || pid == 0 {
+		return
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err == nil {
+		defer windows.CloseHandle(h)
+		_, _ = windows.WaitForSingleObject(h, 30000)
+	}
 }
 
 const internetSettings = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`

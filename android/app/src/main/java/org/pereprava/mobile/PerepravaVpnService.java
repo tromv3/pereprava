@@ -99,19 +99,36 @@ public final class PerepravaVpnService extends VpnService {
         if (!START.equals(action) && !SERVICE_INTERFACE.equals(action)) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW));
-        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PerepravaVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification notification = new Notification.Builder(this, CHANNEL).setContentTitle("Переправа Mobile")
-            .setContentText("Экспериментальная VPN-сессия").setSmallIcon(android.R.drawable.stat_sys_warning)
-            .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).setOngoing(true).build();
-        startForeground(1, notification);
+        startForeground(1, vpnNotification("Подготовка VPN"));
         worker.post(this::connectTunnel);
         return START_STICKY;
+    }
+
+    private Notification vpnNotification(String text) {
+        PendingIntent open = PendingIntent.getActivity(this, 2, new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PerepravaVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL).setContentTitle("Переправа")
+            .setContentIntent(open).setOnlyAlertOnce(true).setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).setOngoing(true).build();
+    }
+
+    private void updateStatus(String text) {
+        status = text;
+        if (destroyed) return;
+        try {
+            getSystemService(NotificationManager.class).notify(1, vpnNotification(text));
+        } catch (SecurityException ignored) {
+            // Notification permission is optional for the VPN.
+        }
     }
 
     private void connectTunnel() {
         if (destroyed || raw != null) return;
         try {
-            status = "Подготовка VPN";
+            updateStatus("Подготовка VPN");
             ProfileStore store = new ProfileStore(this);
             raw = store.load();
             mtu = MobileCoreConfig.checkedMtu(savedMtu(this));
@@ -160,7 +177,7 @@ public final class PerepravaVpnService extends VpnService {
                                 worker.removeCallbacks(retry);
                                 if (current != null) current.detach();
                                 if (tun != null) active = new Tunnel(split, Profile.parse(raw), mtu);
-                                status = "Перезапуск ядра после обновления профиля";
+                                updateStatus("Перезапуск ядра после обновления профиля");
                                 worker.postDelayed(retry, 500);
                             }
                         } else syncMessage = feed ? "Подписка актуальна" : "SNI актуален";
@@ -185,7 +202,7 @@ public final class PerepravaVpnService extends VpnService {
 
     private void failStart() {
         closeTunnel();
-        status = "VPN не запущен: проверьте AAR, разрешение и IPv4 профиля";
+        updateStatus("VPN не запущен: проверьте AAR, разрешение и IPv4 профиля");
         stopSelf();
     }
 
@@ -250,7 +267,7 @@ public final class PerepravaVpnService extends VpnService {
             catch (Exception e) { cancel("Не удалось создать туннель MTU " + value + "."); return; }
             if (current != null) current.detach();
             worker.removeCallbacks(retry);
-            status = "Запуск VPN с MTU " + value;
+            updateStatus("Запуск VPN с MTU " + value);
             worker.postDelayed(retry, 500);
         }
 
@@ -376,8 +393,8 @@ public final class PerepravaVpnService extends VpnService {
                         running = true;
                         runningSince = SystemClock.uptimeMillis();
                         if (trial != null) trial.ready();
-                        status = attempts > 0 ? "Ядро восстановлено; проверьте связь"
-                            : "Ядро запущено. Доступ в интернет проверяется отдельно.";
+                        updateStatus(attempts > 0 ? "Ядро восстановлено; проверьте связь"
+                            : "Ядро запущено. Доступ в интернет проверяется отдельно.");
                     } else if (SystemClock.uptimeMillis() - runningSince >= 60000) {
                         // Require a fresh positive check, even if the worker froze
                         // just before the minute elapsed.
@@ -388,7 +405,7 @@ public final class PerepravaVpnService extends VpnService {
                 case XrayService.UNKNOWN:
                     cancelCheck();
                     running = false;
-                    status = "Не удалось проверить состояние ядра; туннель оставлен";
+                    updateStatus("Не удалось проверить состояние ядра; туннель оставлен");
                     if (trial != null) trial.cancel("Состояние ядра неизвестно.");
                     break;
                 case XrayService.FAILED: failed(); break;
@@ -428,19 +445,19 @@ public final class PerepravaVpnService extends VpnService {
             if (!enabled()) {
                 if (monitoring) {
                     cancelCheck();
-                    status = "Ядро запущено. Автопроверка выключена.";
+                    updateStatus("Ядро запущено. Автопроверка выключена.");
                 }
                 return;
             }
             monitoring = true;
             if (split.ips.length != 0 || split.domains.length != 0) {
-                status = "Ядро запущено. Автопроверка приостановлена из-за исключений сайтов или IP.";
+                updateStatus("Ядро запущено. Автопроверка приостановлена из-за исключений сайтов или IP.");
                 return;
             }
             if (listener == null) {
                 try { observeNetworks(); }
                 catch (RuntimeException e) {
-                    status = "Автопроверка недоступна. Проверьте связь вручную.";
+                    updateStatus("Автопроверка недоступна. Проверьте связь вручную.");
                     return;
                 }
             }
@@ -448,13 +465,13 @@ public final class PerepravaVpnService extends VpnService {
             if (network == null || !network.equals(physical)) {
                 resetCheck();
                 physical = network;
-                status = network == null ? "Ядро запущено. Ожидание сети или выхода из Doze."
-                        : "Сеть доступна. Подготовка проверки HTTPS…";
+                updateStatus(network == null ? "Ядро запущено. Ожидание сети или выхода из Doze."
+                        : "Сеть доступна. Подготовка проверки HTTPS…");
                 nextCheck = SystemClock.uptimeMillis() + 4000;
                 return;
             }
             if (pending != null || SystemClock.uptimeMillis() < nextCheck) return;
-            status = "Ядро запущено. Проверка HTTPS…";
+            updateStatus("Ядро запущено. Проверка HTTPS…");
             pending = new java.util.concurrent.FutureTask<NetworkProbe.Report>(
                     () -> NetworkProbe.internet(getApplicationContext())) {
                 @Override protected void done() {
@@ -480,11 +497,11 @@ public final class PerepravaVpnService extends VpnService {
             }
             boolean retrySoon = passed == 0 && !recovery.used();
             nextCheck = SystemClock.uptimeMillis() + (retrySoon ? 15000 : 60000);
-            if (passed == 2) status = "Интернет через VPN доступен (HTTPS 2/2).";
-            else if (passed == 1) status = "Через VPN доступен один из двух адресов.";
-            else if (passed < 0) status = "Автопроверка пропущена. Ядро запущено.";
-            else status = retrySoon ? "Нет ответа по HTTPS. Проверка " + recovery.failures() + "/3."
-                    : "Нет ответа по HTTPS. Лимит восстановления исчерпан. Проверьте подключение.";
+            if (passed == 2) updateStatus("Интернет через VPN доступен (HTTPS 2/2).");
+            else if (passed == 1) updateStatus("Через VPN доступен один из двух адресов.");
+            else if (passed < 0) updateStatus("Автопроверка пропущена. Ядро запущено.");
+            else updateStatus(retrySoon ? "Нет ответа по HTTPS. Проверка " + recovery.failures() + "/3."
+                    : "Нет ответа по HTTPS. Лимит восстановления исчерпан. Проверьте подключение.");
         }
 
         void cancelCheck() {
@@ -512,10 +529,10 @@ public final class PerepravaVpnService extends VpnService {
                 if (trial != null) return;
             }
             if (attempts >= 3) {
-                status = "Сбой ядра VPN. Туннель оставлен до отключения; связь не гарантирована";
+                updateStatus("Сбой ядра VPN. Туннель оставлен до отключения; связь не гарантирована");
                 return;
             }
-            status = "Восстановление ядра VPN: " + (++attempts) + "/3";
+            updateStatus("Восстановление ядра VPN: " + (++attempts) + "/3");
             worker.postDelayed(retry, 1000L << (attempts - 1));
         }
 
