@@ -71,7 +71,8 @@ $version = if ($CoreAar) { '0.9.0' } else { '0.1.0-profile-preview' }
 $code = if ($CoreAar) { '8' } else { '1' }
 $linkArgs = @('link','-I',$androidJar,'--manifest',"$run/AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35','--version-code',$code,'--version-name',$version,'-o',"$run/unsigned.apk")
 if (!$DeviceBuild) { $linkArgs += '--debug-mode' }
-Run "$tools/aapt2.exe" $linkArgs
+Run "$tools/aapt2.exe" @('compile','--dir',"$root/app/src/main/res",'-o',"$run/resources.zip")
+Run "$tools/aapt2.exe" ($linkArgs + @("$run/resources.zip"))
 foreach ($file in Get-ChildItem $dex -Filter 'classes*.dex') {
     Run "$Jdk/bin/jar.exe" @('uf',"$run/unsigned.apk",'-C',$dex,$file.Name)
 }
