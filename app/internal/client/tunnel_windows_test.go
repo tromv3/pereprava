@@ -83,7 +83,7 @@ func TestWindowsRealTunnel(t *testing.T) {
 	drain := testWire(t, dir)
 	probe := func(want bool) {
 		t.Helper()
-		for _, addr := range []string{"198.51.100.90:18437", "[2001:db8:99::90]:18437", "198.51.100.90:53"} {
+		for _, addr := range []string{"198.51.100.90:18437", "[2001:db8:99::90]:18437", "198.51.100.90:53", "[2001:db8:99::90]:53"} {
 			drain()
 			c, err := net.DialTimeout("udp", addr, time.Second)
 			if err != nil {
@@ -115,7 +115,7 @@ func TestWindowsRealTunnel(t *testing.T) {
 	defer target.Close()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "pp-ok") }))
 	defer origin.Close()
-	server := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":19443,"protocol":"vless","settings":{"clients":[{"id":%q,"flow":%q}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"target":%q,"serverNames":[%q],"privateKey":%q,"shortIds":[%q]}}}],"outbounds":[{"protocol":"freedom","settings":{"redirect":%q}}]}`, link.UUID, link.Flow, target.Listener.Addr().String(), link.SNI, enc(key.Bytes()), link.SID, origin.Listener.Addr().String())
+	server := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":19443,"protocol":"vless","settings":{"clients":[{"id":%q,"flow":%q}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"target":%q,"serverNames":[%q],"privateKey":%q,"shortIds":[%q]}}}],"outbounds":[{"protocol":"freedom","settings":{"redirect":%q,"finalRules":[{"action":"allow","ip":["127.0.0.1/32"],"port":%d,"network":"tcp"}]}}]}`, link.UUID, link.Flow, target.Listener.Addr().String(), link.SNI, enc(key.Bytes()), link.SID, origin.Listener.Addr().String(), origin.Listener.Addr().(*net.TCPAddr).Port)
 	srvPath := filepath.Join(t.TempDir(), "server.json")
 	if err = os.WriteFile(srvPath, []byte(server), 0600); err != nil {
 		t.Fatal(err)
@@ -194,6 +194,15 @@ func TestWindowsRealTunnel(t *testing.T) {
 			t.Fatal("tunnel", err, core.Log(), srv.Log())
 		}
 		t.Log("HTTP via Wintun + VLESS REALITY OK")
+		if i == 0 {
+			// Change only the test uplink, leaving the CI runner's NIC intact.
+			out, e := exec.Command("powershell.exe", "-NoProfile", "-Command", `$ErrorActionPreference='Stop';Remove-NetIPAddress -InterfaceAlias PPTestWire -IPAddress 198.51.100.2 -Confirm:$false; New-NetIPAddress -InterfaceAlias PPTestWire -IPAddress 198.51.100.3 -PrefixLength 24 -PolicyStore ActiveStore`).CombinedOutput()
+			if e != nil {
+				t.Fatalf("test uplink: %v %s", e, out)
+			}
+			time.Sleep(2 * time.Second)
+			probe(false)
+		}
 		core.mu.Lock()
 		proc, done := core.cmd.Process, core.done
 		core.mu.Unlock()

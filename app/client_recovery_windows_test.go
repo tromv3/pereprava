@@ -43,16 +43,50 @@ func TestLocalXrayRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := ClientRequest{Link: "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&sni=example.org&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE", DirectSites: "example.net"}
+	live := os.Getenv("PP_TEST_SAVED_PROXY") == "1" && os.Getenv("CI") == ""
+	if live {
+		source := NewApp()
+		source.store, err = store.Open("")
+		if err != nil {
+			t.Fatal("cannot open profile store")
+		}
+		saved, e := source.loadClientSaved()
+		if e != nil || saved.Link == "" {
+			t.Fatal("saved profile unavailable")
+		}
+		// Copy only the VLESS link. Never alter the user's system proxy, TUN or subscription.
+		req.Link = saved.Link
+	}
+	check := func(phase string) {
+		t.Helper()
+		if !live {
+			return
+		}
+		if !tunnelOnline(clientHTTPPort, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace") {
+			t.Fatalf("%s: HTTPS unavailable", phase)
+		}
+		t.Log(phase, "HTTPS OK")
+	}
 	cs := &a.client
 	start := func() {
 		cs.opMu.Lock()
 		defer cs.opMu.Unlock()
 		if err := a.clientConnectLocked(req, true); err != nil {
+			if live {
+				t.Fatal("saved proxy could not start")
+			}
 			t.Fatal(err)
 		}
 	}
 	defer a.ClientDisconnect()
 	start()
+	check("start")
+	var watch linkWatch
+	now := time.Now()
+	watch.observe(now, "wifi", true)
+	if !watch.observe(now.Add(15*time.Second), "ethernet", true) {
+		t.Fatal("network change missed")
+	}
 	cs.opMu.Lock()
 	initial := cs.generation
 	cs.opMu.Unlock()
@@ -72,6 +106,15 @@ func TestLocalXrayRecovery(t *testing.T) {
 	if !unchanged {
 		t.Fatal("stale repair restarted client")
 	}
+	check("network event")
+	if !watch.observe(now.Add(2*time.Minute), "ethernet", true) {
+		t.Fatal("wake missed")
+	}
+	a.refreshRunning(req, repaired, true)
+	cs.opMu.Lock()
+	repaired = cs.generation
+	cs.opMu.Unlock()
+	check("resume event")
 	// Force configuration failure after stopping the runner. The last
 	// working profile must remain available until a retry or manual stop.
 	bad := req
@@ -100,6 +143,9 @@ func TestLocalXrayRecovery(t *testing.T) {
 			stopped := !cs.runner.Running() && cs.running.Link == "" && cs.err != ""
 			cs.opMu.Unlock()
 			if (i == 0 && ready) || (i == 1 && stopped) {
+				if i == 0 {
+					check("crash recovery")
+				}
 				break
 			}
 			if time.Now().After(deadline) {
