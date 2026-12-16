@@ -1,7 +1,7 @@
 import './style.css';
 import {reservePanel} from './reserve';
 import {
-  InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole,
+  InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole, RecoveryPoints, CreatePoint, RestorePoint,
   AddDirect, AddExit, AddUser, AllowBridgeOnExit, BackupServer, ChooseBackupOpen, ChooseBackupSave, AutoExit, ChangeBuiltin, CheckExits, CheckReach, CheckSNI, DeleteServer, ExitLink, Health, Install, ListBuiltin, ListExits,
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
@@ -296,13 +296,20 @@ async function checkAllHealth() {
 }
 
 function updateSide() {
-  document.querySelector('aside.side')?.replaceWith(renderSide());
+  const side=document.querySelector('aside.side');
+  if(side&&!side.querySelector('input:focus')){
+    const replacement=renderSide();
+    const top=side.scrollTop;
+    side.replaceWith(replacement);
+    replacement.scrollTop=top;
+  }
   const bad = state.servers.filter((s) => state.health[s.id]?.level === 'fail').length;
   WindowSetTitle(bad ? `Переправа — проблемы: ${bad}` : 'Переправа');
 }
 
 function updateHealthViews(id) {
   updateSide();
+  if(state.view==='empty')document.querySelector('.server-cards')?.replaceWith(serverCards());
   document.querySelectorAll(`[data-health="${id}"]`).forEach((el) => el.replaceWith(healthNotice(id)));
 }
 
@@ -324,38 +331,130 @@ function healthNotice(id) {
   return box;
 }
 
+const navPaths = {
+  home:'M3 10 12 3 21 10V21H15V14H9V21H3Z',
+  client:'M12 3V12M6 6A9 9 0 1 0 18 6',
+  jobs:'M9 5H21M9 12H21M9 19H21M2 5L4 7 7 3M2 12H6M2 19H6',
+  copies:'M3 11A9 9 0 1 1 5 18M3 4V11H10M12 7V12L16 15',
+  mark:'M2 15H22M6 18V5M18 18V5M2 12Q5 10 6 6Q12 18 18 6Q20 11 22 12M3 20Q7 18 12 20T21 20',
+};
+function icon(kind){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  const path=document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d',navPaths[kind]);svg.append(path);return svg;
+}
 function renderSide() {
-  const last = Object.values(state.health).map((x) => x.at).sort((a, b) => b - a)[0];
-  const checkBtn = h('button', { class: 'link-btn', disabled: state.healthRunning || !state.servers.length },
-    state.healthRunning ? 'Проверяю серверы...' : 'Проверить все');
-  checkBtn.addEventListener('click', checkAllHealth);
-  return h('aside', { class: 'side' },
-    h('h1', {}, 'Переправа'),
-    h('button', {
-      class: `server-item client-item${state.view === 'client' ? ' active' : ''}`,
-      onclick: openClient,
-      title: state.client?.running ? 'Клиент подключён' : 'Клиент выключен',
-    }, h('span', { class: `dot dot-${state.client?.running ? 'ok' : 'unknown'}` }), 'Подключение',
-    h('small', {}, state.client?.running ? `к ${state.client.name || state.client.host}` : 'выключено')),
-    state.servers.map((s) => {
-      const level = state.health[s.id]?.level || 'unknown';
-      return h('button', {
-        class: `server-item${state.selected === s.id && state.view === 'server' ? ' active' : ''}`,
-        onclick: () => openServer(s.id),
-        title: HEALTH_TITLES[level],
-      }, h('span', { class: `dot dot-${level}` }), s.name, h('small', {}, `${s.user}@${s.host}`));
-    }),
-    h('button', { onclick: () => openForm(null) }, '+ Добавить сервер'),
-    h('div', { class: 'side-foot' }, last && !state.healthRunning ? h('small', {}, `Проверено в ${timeStr(last)}`) : null, checkBtn));
+  const running=[...operations.values()].flatMap(list=>[...list.values()]).filter(o=>o.running).length;
+  const item=(view,label,symbol,onclick,badge)=>h('button',{class:'nav-item'+(state.view===view?' selected':''),onclick},
+    icon(symbol),label,badge&&h('small',{},badge));
+  const servers=h('div',{class:'server-list'});
+  const search=h('input',{type:'search',placeholder:'Имя или адрес',value:state.query||'','aria-label':'Поиск сервера'});
+  const populate=()=>{
+    state.query=search.value;
+    const matches=state.servers.filter(s=>(s.name+' '+s.host).toLowerCase().includes(search.value.trim().toLowerCase()));
+    servers.replaceChildren(...matches.map(s=>{
+      const level=state.health[s.id]?.level||'unknown';
+      return h('button',{class:'server-item'+(viewing(s.id)?' active':''),title:HEALTH_TITLES[level],onclick:()=>openServer(s.id)},
+        h('span',{class:'dot dot-'+level}),s.name,h('small',{},s.host));
+    }));
+    if(!matches.length&&search.value)servers.append(h('p',{class:'hint'},'Сервер не найден'));
+  };
+  search.oninput=populate; populate();
+  return h('aside',{class:'side'},h('h1',{},icon('mark'),'Переправа'),
+    h('nav',{'aria-label':'Главное меню'},
+      item('empty','Обзор','home',goHome),
+      item('client','Подключение','client',openClient,state.client?.running?'Вкл.':''),
+      item('jobs','Операции','jobs',showJobs,running?String(running):''),
+      item('copies','Копии','copies',()=>showCopies())),
+    h('div',{class:'side-label'},'Серверы',h('button',{class:'link-btn',title:'Добавить сервер','aria-label':'Добавить сервер',onclick:()=>openForm(null)},'+')),
+    state.servers.length>3&&search,servers,
+    !state.servers.length&&h('button',{onclick:()=>openForm(null)},'Добавить сервер'),
+    h('div',{class:'side-foot'},h('button',{class:'link-btn',disabled:state.healthRunning,onclick:checkAllHealth},
+      state.healthRunning?'Идёт проверка…':'Проверить все серверы')));
 }
 
 function render(main) {
-  root.replaceChildren(renderSide(), h('main', { class: 'main' }, main));
+  root.replaceChildren(renderSide(), h('main',{class:'main'},main));
+}
+function serverCards(){
+  return h('div',{class:'server-cards'},state.servers.map(s=>{
+    const level=state.health[s.id]?.level||'unknown';
+    return h('button',{class:'server-card',onclick:()=>openServer(s.id)},
+      h('strong',{},s.name),h('small',{},s.host),
+      h('span',{},h('span',{class:'dot dot-'+level}),HEALTH_TITLES[level]));
+  }));
+}
+function renderEmpty(){
+  const cs=state.client||{};
+  render([h('h2',{},'Обзор'),h('p',{class:'subtitle'},'Этот компьютер и ваши серверы'),
+    h('div',{class:'connection-summary'},icon('client'),h('div',{},
+      h('strong',{},cs.running?'Подключено':'Нет подключения'),
+      h('small',{},cs.running?(cs.name||cs.host):'VPN на этом компьютере выключен')),
+      h('button',{class:'primary',onclick:openClient},cs.running?'Управление':'Подключиться')),
+    h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
+      h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
+    state.servers.length?serverCards():h('p',{class:'subtitle'},'Добавьте VPS для управления по SSH. Для подключения по ссылке сервер добавлять не нужно.')]);
 }
 
-function renderEmpty() {
-  render(h('div', { class: 'empty' }, state.servers.length
-    ? 'Выберите сервер слева.' : 'Добавьте первый сервер: понадобится его адрес и доступ по SSH.'));
+function showJobs(){
+  state.view='jobs';state.selected=null;
+  const rows=state.servers.filter(s=>operations.get(s.id)?.size).map(s=>
+    h('section',{class:'panel'},h('button',{class:'link-btn',onclick:()=>openServer(s.id)},s.name),operationRow(s.id)));
+  render([h('h2',{},'Операции'),h('p',{class:'subtitle'},'Последний результат каждого действия в этом сеансе'),
+    ...(rows.length?rows:[h('div',{class:'panel'},'Операций пока нет.')])]);
+}
+
+function showCopies(id){
+  state.view='copies'; state.selected=null;
+  const server=state.servers.find(s=>s.id===id)||state.servers[0];
+  const picker=h('select',{'aria-label':'Сервер для восстановления',onchange:e=>showCopies(e.target.value)},
+    state.servers.map(s=>h('option',{value:s.id},s.name+' · '+s.host)));
+  if(server)picker.value=server.id;
+  render([h('h2',{},'Копии'),h('p',{class:'subtitle'},'Зашифрованные точки восстановления на этом компьютере'),
+    ...(server?[picker,operationRow(server.id),pointPanel(server)]:[h('p',{},'Нет сохранённых серверов.')])]);
+}
+
+function pointPanel(server){
+  const id=server.id, rows=h('div',{},'Загружаем копии…');
+  const errors=h('div',{role:'status'});
+  const panel=h('section',{class:'panel points'},h('div',{class:'page-title'},
+    h('h3',{},'Точки восстановления'),h('button',{onclick:()=>perform('Создание копии',()=>CreatePoint(id))},'Создать копию')),
+    h('p',{class:'hint'},'Перед очисткой, сменой роли и заменой настройки приложение сохраняет проверенную копию. Доступна только для этого VPS и учётной записи ПК.'),
+    errors,rows);
+  const reasons={manual:'Вручную',role:'Перед сменой роли',cleanup:'Перед очисткой',restore:'Перед восстановлением'};
+  async function perform(label,fn,restore=false){
+    const finish=beginOperation(id,'maintenance',label);
+    if(!finish)return;
+    panel.inert=true; errors.replaceChildren();
+    try{
+      await withHost(id,fn);
+      finish();
+      if(restore&&viewing(id))openServer(id);
+    }catch(e){finish(e);errors.replaceChildren(h('p',{class:'error'},msg(e)));}
+    finally{panel.inert=false;await load();}
+  }
+  async function load(){
+    try{
+      const data=await RecoveryPoints(id)||[];
+      rows.replaceChildren(...data.map(p=>{
+        if(!p.key)return h('p',{class:'error'},'Повреждённая или недоступная копия');
+        const date=new Date(p.time).toLocaleString('ru-RU');
+        const role=MODE_NAMES[p.role]+(p.opened?' с клиентами':'');
+        const restore=async()=>{
+          const ok=await confirmDialog('Восстановить «'+server.name+'»?',
+            server.host+' · '+date+' · '+role+'. Текущая установка будет сохранена и заменена. Соединения прервутся, а прежние ключи и доступы снова станут действующими.'+
+            (p.hasPP?' Для PP1 потребуется повторное получение сертификата. Подтверждая, вы принимаете условия Let’s Encrypt.':''),'Восстановить');
+          if(ok)perform('Восстановление VPS',()=>RestorePoint(id,p.key),true);
+        };
+        return h('div',{class:'point-row'},h('div',{},h('b',{},date+' · '+role),
+          h('small',{},reasons[p.reason]+' · Порт '+p.port+(p.hasPP?' · PP1':''))),h('button',{onclick:restore},'Восстановить…'));
+      }));
+      if(!data.length)rows.textContent='Для этого VPS ещё нет копий.';
+    }catch(e){rows.replaceChildren(h('p',{class:'error'},msg(e)));}
+  }
+  load();return panel;
 }
 
 function openForm(server) {
@@ -447,7 +546,7 @@ function paintOperations(list) {
       op.running ? h('progress', { style:'width:60px;margin-right:8px' }) : '',
       op.time + ' · ' + op.label + (op.running ? '' : op.error ? ' · Ошибка. ' + op.error : ' · Готово'),
       !op.running && h('button', { style:'margin-left:10px', onclick:()=>{
-        list.delete(key); paintOperations(list);
+        list.delete(key); if(state.view==='jobs')showJobs();else paintOperations(list);
       } }, 'Скрыть'))));
 }
 function beginOperation(id, key, label) {
@@ -456,11 +555,13 @@ function beginOperation(id, key, label) {
   const op = { label, running:true, time:new Date().toLocaleTimeString() };
   list.set(key, op);
   paintOperations(list);
+  updateSide();
   return (error, note) => {
     op.running = false;
     if (note) op.label = note;
     op.error = error ? msg(error) : '';
     paintOperations(list);
+    updateSide();
   };
 }
 const viewing = id => state.selected === id && state.view === 'server';
@@ -472,17 +573,14 @@ async function openServer(id, updateHost = false) {
   render([
     h('div', { class: 'row', style: 'justify-content: space-between' },
       h('h2', { style: 'margin:0;font-size:20px' }, server.name),
-      h('div', { class: 'row' },
-        h('button', { onclick: () => openServer(id) }, 'Обновить'),
-        h('button', { onclick: () => openForm(server) }, 'Настройки'),
-        h('button', { class: 'danger', onclick: () => removeServer(server) }, 'Убрать из списка'))),
-    h('p', { class: 'subtitle' }, `${server.user}@${server.host}:${server.port}`),
+      h('button', { onclick: () => openServer(id) }, 'Обновить')),
+    h('p', { class: 'subtitle' }, `${server.user ? server.user+'@' : ''}${server.host}:${server.port||22}`),
     operationRow(id),
     body,
   ]);
   try {
     const st = await withHost(id, () => Status(id));
-    if (state.selected !== id || state.view !== 'server') return;
+    if (!body.isConnected || !viewing(id)) return;
     renderServerBody(body, server, st, updateHost);
   } catch (e) {
     if (state.selected !== id || state.view !== 'server') return;
@@ -492,7 +590,7 @@ async function openServer(id, updateHost = false) {
 
 async function removeServer(server) {
   const ok = await confirmDialog('Убрать сервер из списка?',
-    `«${server.name}» и сохранённые пароли будут удалены из приложения. На самом сервере ничего не изменится.`, 'Убрать');
+    `«${server.name}» и сохранённые пароли будут удалены из приложения. Автокопии привязаны к этой карточке и станут недоступны. На самом сервере ничего не изменится.`, 'Убрать');
   if (!ok) return;
   await DeleteServer(server.id);
   await refreshServers();
@@ -805,36 +903,111 @@ function subscriptionsPanel(server, st, updateHost) {
 }
 
 function renderServerBody(body, server, st, updateHost = false) {
-  const feeds = subscriptionsPanel(server, st, updateHost);
-  const panels = !st.installed ? [installPanel(server, st)]
-    : st.mode === 'exit' ? [exitInfoPanel(server, st)]
-      : st.mode === 'bridge' ? [exitsPanel(server), usersPanel(server, st, feeds), directPanel(server), migratePanel(server, st)]
-        : [st.bridge_user && exitInfoPanel(server, st), usersPanel(server, st, feeds), migratePanel(server, st)].filter(Boolean);
-  if (st.installed) {
-    panels.splice(st.mode==='bridge'?2:1,0,feeds.panel);
-    panels.push(reservePanel(server,st,{h,Reserve,CheckSNI,ListExits,confirmDialog,beginOperation,withHost,servers:state.servers,msg}));
-    panels.push(maintenancePanel(server, st));
-  } else panels.push(feeds.panel);
-  const fold = panel => {
-    const title = panel?.querySelector('h3');
-    if (!title) return panel;
-    const summary = h('summary', { style:'cursor:pointer;font-weight:600;padding:12px 0' }, title.textContent);
-    title.remove();
-    const section = h('details', {}, summary, panel);
-    const key = 'section:' + server.id + ':' + title.textContent;
-    section.open = sessionStorage.getItem(key) === 'open';
-    section.addEventListener('toggle', () => {
-      if (section.isConnected) sessionStorage.setItem(key, section.open ? 'open' : 'closed');
-    });
+  const tabs=h('nav',{class:'section-tabs','aria-label':'Разделы сервера'});
+  const area=h('div',{class:'section-body'});
+  const key='view:'+server.id;
+  const pages=new Map();
+  function add(name,build){
+    const button=h('button',{onclick:()=>select(name)},name);
+    pages.set(name,{button,build});tabs.append(button);
+  }
+  function select(name){
+    if(!pages.has(name)) name='Обзор VPS';
+    sessionStorage.setItem(key,name);
+    for(const [label,p] of pages){
+      const on=label===name;
+      p.button.setAttribute('aria-pressed',String(on));
+      if(on && (!p.node || name==='Копии')){
+        p.node?.remove();
+        p.node=h('section',{},p.build());
+        area.append(p.node);
+      }
+      if(p.node)p.node.hidden=!on;
+    }
+  }
+  body.replaceChildren(tabs,area);
+  add('Обзор VPS',()=>[healthNotice(server.id),egressWarning(st),statusPanel(st),
+    !st.installed&&installPanel(server,st),
+    (st.mode==='exit'||st.bridge_user)&&exitInfoPanel(server,st)]);
+  let feeds;
+  const subscriptions=()=>feeds ||= subscriptionsPanel(server,st,updateHost);
+  if(st.installed && st.mode!=='exit') add('Пользователи',()=>{
+    const service=subscriptions();
+    return usersPanel(server,st,{reload:service.reload,manage:(...args)=>{select('Подписки');return service.manage(...args);}});
+  });
+  if(st.mode==='bridge')add('Выходы',()=>exitsPanel(server));
+  add('Подписки',()=>subscriptions().panel);
+  if(st.installed) add('Резерв SNI',()=>{
+    const section=reservePanel(server,st,{h,Reserve,CheckSNI,ListExits,confirmDialog,beginOperation,withHost,servers:state.servers,msg});
+    section.open=true;
     return section;
-  };
-  const network = networkPanel(st.network, server, st.interface_binding, st);
-  body.replaceChildren(...[healthNotice(server.id), egressWarning(st), statusPanel(st),
-    ...panels.map(p => p === feeds.panel || /^(Обслуживание|Перенос на другой сервер|Сайты напрямую)$/.test(p.querySelector('h3')?.textContent) ? fold(p) : p),
-    fold(network)].filter(Boolean));
-  // Открытый сервер проверяем заново, если результат старше 5 минут.
+  });
+  if(st.network||st.mode==='bridge') add('Сеть',()=>[networkPanel(st.network,server,st.interface_binding,st),st.mode==='bridge'&&directPanel(server)]);
+  add('Копии',()=>[pointPanel(server),st.installed&&st.mode!=='exit'&&portablePanel(server,st),
+    st.installed&&st.mode!=='exit'&&migratePanel(server,st)]);
+  if(st.installed)add('Обслуживание',()=>maintenancePanel(server,st));
+  add('Настройки',()=>h('div',{class:'panel'},h('h3',{},'Доступ по SSH'),
+    h('p',{},server.user+'@'+server.host+':'+server.port),
+    h('div',{class:'row'},h('button',{onclick:()=>openForm(server)},'Изменить доступ'),
+      h('button',{class:'danger',onclick:()=>removeServer(server)},'Убрать из списка'))));
+  select(updateHost?'Подписки':sessionStorage.getItem(key));
   const hs = state.health[server.id];
   if (!hs || Date.now() - hs.at > 5 * 60 * 1000) checkHealth(server.id);
+}
+
+function portablePanel(server,st){
+  const log=h('div',{class:'log',hidden:true});
+  const errorBox=h('div');
+  async function run(btn,fn,after){
+    const finish=beginOperation(server.id,'maintenance',btn.textContent);
+    if(!finish)return;
+    log.hidden=false;log.textContent='';errorBox.replaceChildren();
+    saveBtn.disabled=restoreBtn.disabled=true;
+    try{await fn();await after();finish();}
+    catch(e){finish(e);errorBox.replaceChildren(h('p',{class:'error'},msg(e)));}
+    finally{saveBtn.disabled=restoreBtn.disabled=false;}
+  }
+  // Копия нужна мосту и простому серверу: на выходе нет пользователей.
+  const saveBtn = h('button', {}, 'Сохранить копию…');
+  saveBtn.addEventListener('click', async () => {
+    const pw = await passwordDialog('Пароль для копии',
+      'В копии будут пользователи, ключи Reality, выходы и сайты напрямую. Без пароля копию не открыть — запишите его отдельно. Не короче 8 символов.', true);
+    if (!pw) return;
+    const path = await ChooseBackupSave(server.name);
+    if (!path) return;
+    run(saveBtn, () => BackupServer(server.id, path, pw), () => { log.textContent += `Копия сохранена: ${path}\n`; });
+  });
+  const restoreBtn = h('button', {}, 'Восстановить из копии…');
+  restoreBtn.addEventListener('click', async () => {
+    errorBox.replaceChildren();
+    let path;
+    let info;
+    try {
+      path = await ChooseBackupOpen();
+      if (!path) return;
+      info = await InspectBackup(path);
+    } catch (e) {
+      errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
+      return;
+    }
+    const keys = h('input', { type: 'checkbox', checked: true, style: 'width:auto;margin-right:6px' });
+    const pw = await passwordDialog('Восстановить из копии?',
+      `Копия сервера «${info.server}» (${info.host}) от ${new Date(info.created).toLocaleString('ru-RU')}. На этот сервер добавятся её пользователи со своими ключами (UUID)${st.mode === 'bridge' ? ', выходы и сайты напрямую' : ''}; занятые имена пропускаются. Xray перезапустится.`,
+      false, h('label', { style: 'cursor:pointer;display:block;margin-top:8px' }, keys,
+        'Восстановить и ключи Reality: pbk и sid в ссылках будут как раньше, но ссылки, уже выданные на этом сервере, перестанут работать'));
+    if (!pw) return;
+    run(restoreBtn, async () => {
+      const rep = await RestoreBackup(server.id, path, pw, keys.checked);
+      log.textContent += `Добавлены: ${rep.added.join(', ') || 'никто'}.\n`;
+      if (rep.skipped.length) log.textContent += `Пропущены, такое имя или UUID уже есть: ${rep.skipped.join(', ')}.\n`;
+      if (rep.exits_added.length || rep.direct_added) log.textContent += `Выходов: ${rep.exits_added.join(', ') || 'нет'}; сайтов напрямую: ${rep.direct_added}.\n`;
+      rep.ignored.forEach((t) => { log.textContent += `Не восстановлено: ${t}.\n`; });
+      log.textContent += `Ключи Reality ${rep.keys ? 'восстановлены' : 'не менялись'}. Новые ссылки — в списке пользователей после «Обновить».\n`;
+    }, () => {});
+  });
+  return h('details',{class:'panel'},h('summary',{},'Переносимая копия с паролем'),
+    h('p',{},'Сохраните пользователей и ключи в отдельный файл для другого компьютера или переноса на настроенный сервер.'),
+    h('div',{class:'row'},saveBtn,restoreBtn),errorBox,log);
 }
 
 function maintenancePanel(server, st) {
@@ -977,44 +1150,6 @@ function maintenancePanel(server, st) {
     });
   });
 
-  // Копия нужна мосту и простому серверу: на выходе нет пользователей.
-  const saveBtn = h('button', {}, 'Сохранить копию…');
-  saveBtn.addEventListener('click', async () => {
-    const pw = await passwordDialog('Пароль для копии',
-      'В копии будут пользователи, ключи Reality, выходы и сайты напрямую. Без пароля копию не открыть — запишите его отдельно. Не короче 8 символов.', true);
-    if (!pw) return;
-    const path = await ChooseBackupSave(server.name);
-    if (!path) return;
-    run(saveBtn, () => BackupServer(server.id, path, pw), () => { log.textContent += `Копия сохранена: ${path}\n`; });
-  });
-  const restoreBtn = h('button', {}, 'Восстановить из копии…');
-  restoreBtn.addEventListener('click', async () => {
-    errorBox.replaceChildren();
-    let path;
-    let info;
-    try {
-      path = await ChooseBackupOpen();
-      if (!path) return;
-      info = await InspectBackup(path);
-    } catch (e) {
-      errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
-      return;
-    }
-    const keys = h('input', { type: 'checkbox', checked: true, style: 'width:auto;margin-right:6px' });
-    const pw = await passwordDialog('Восстановить из копии?',
-      `Копия сервера «${info.server}» (${info.host}) от ${new Date(info.created).toLocaleString('ru-RU')}. На этот сервер добавятся её пользователи со своими ключами (UUID)${st.mode === 'bridge' ? ', выходы и сайты напрямую' : ''}; занятые имена пропускаются. Xray перезапустится.`,
-      false, h('label', { style: 'cursor:pointer;display:block;margin-top:8px' }, keys,
-        'Восстановить и ключи Reality: pbk и sid в ссылках будут как раньше, но ссылки, уже выданные на этом сервере, перестанут работать'));
-    if (!pw) return;
-    run(restoreBtn, async () => {
-      const rep = await RestoreBackup(server.id, path, pw, keys.checked);
-      log.textContent += `Добавлены: ${rep.added.join(', ') || 'никто'}.\n`;
-      if (rep.skipped.length) log.textContent += `Пропущены, такое имя или UUID уже есть: ${rep.skipped.join(', ')}.\n`;
-      if (rep.exits_added.length || rep.direct_added) log.textContent += `Выходов: ${rep.exits_added.join(', ') || 'нет'}; сайтов напрямую: ${rep.direct_added}.\n`;
-      rep.ignored.forEach((t) => { log.textContent += `Не восстановлено: ${t}.\n`; });
-      log.textContent += `Ключи Reality ${rep.keys ? 'восстановлены' : 'не менялись'}. Новые ссылки — в списке пользователей после «Обновить».\n`;
-    }, () => {});
-  });
 
   // Списки сайтов нужны мосту и простому режиму: выход маршрутизацию по ним не делает.
   if (st.mode !== 'exit') buttons.push(geoBtn);
@@ -1024,7 +1159,6 @@ function maintenancePanel(server, st) {
   buttons.push(...fileButtons);
   if (toolOutdated) buttons.push(toolBtn);
   buttons.push(sniBtn);
-  if (st.mode !== 'exit') buttons.push(saveBtn, restoreBtn);
   buttons.push(uninstallBtn,changeBtn);
 
   return h('div', { class: 'panel' }, h('h3', {}, 'Обслуживание'), errorBox, xrayInfo,
@@ -1445,7 +1579,7 @@ const MODE_HINTS = {
   exit: 'Сервер за рубежом, через который мост выпускает трафик. Порт для подключений будет открыт только для адреса моста.',
 };
 
-const cleanupWarning = 'Будут удалены настройки Переправы, пользователи, выходы, резерв SNI и подписки PP1 этой панели. Ранее установленный Xray останется. Пакеты и настройки без сохранённого исходного состояния могут остаться. Сохраните резервную копию заранее. Автоматического отката нет.';
+const cleanupWarning = 'Сначала на ПК будет создана и проверена зашифрованная копия. Затем удалятся настройки Переправы, пользователи, выходы, резерв SNI и подписки PP1. Пакеты и прежний Xray могут остаться. Восстановление запускается из раздела «Копии».';
 function installPanel(server, st, changing=false) {
   let chosen = null;
   const allowed = Object.keys(MODE_NAMES).filter((m) => st.capabilities?.[m] && (!changing || m!==st.mode));
@@ -1845,7 +1979,7 @@ async function openClient() {
   state.view = 'client';
   state.selected = null;
   await refreshClient();
-  renderClient();
+  if(state.view==='client') renderClient();
 }
 
 function renderClient() {
@@ -2043,11 +2177,8 @@ function renderClient() {
 EventsOn('client', async () => {
   await refreshClient();
   if (state.view === 'client') renderClient();
-  else if (state.view === 'server') {
-    // Обновить только значок в боковой панели.
-    const side = document.querySelector('.side');
-    if (side) side.replaceWith(renderSide());
-  }
+  else if(state.view==='empty')renderEmpty();
+  else updateSide();
 });
 
 EventsOn('log', (line) => {

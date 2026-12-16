@@ -6,7 +6,10 @@ await p.route('http://localhost/**',r=>r.fulfill({contentType:'text/html',body:'
 await p.evaluate(()=>{
 window.runtime=new Proxy({},{get:()=>()=>{}});
 window.go={main:{App:new Proxy({
-ListServers:()=>[{id:'a',name:'Bridge',host:'a'},{id:'b',name:'Выход',host:'b'}],
+RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
+RestorePoint:(...params)=>{window.restore=params},
+Health:()=>({installed:true,problems:[],warnings:[]}),
+ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22}],
 Status:id=>({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
 ExitLink:()=> 'vless://fixture',CheckReach:()=>{throw Error('SSH')},ListExits:()=>({exits:[{name:'nl',address:'b',port:443}]}),
 CheckExits:()=>[{name:'nl',ok:true}],CheckSNI:(id,domain)=>({domain,verdict:'ok',checks:[],details:{tcp_ms:domain==='c.test'?5:15}}),
@@ -14,10 +17,24 @@ Reserve:(id,action,params)=>{(window.calls??=[]).push([action,...params]);return
 ChangeRole:(...args)=>{window.role=args},Uninstall:()=>{window.cleanup=true},SubscriptionPanel:()=>({active:false,installed:false})},{get:(t,k)=>async(...args)=>t[k]?t[k](...args):[]})}};
 });
 const fs=require('fs');const dir='app/frontend/dist/assets/';
+await p.addStyleTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.css'))});
 await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
 const click=t=>p.getByText(t,{exact:true}).first().click();
+await p.setViewportSize({width:860,height:650});
+await p.locator('.server-card').first().waitFor();
+if(process.env.PP_SHOTS)await p.screenshot({path:process.env.PP_SHOTS+'/home.png'});
+await click('Копии');await click('Создать копию');await click('Восстановить…');await click('Отмена');
+assert.equal(await p.evaluate(()=>window.restore),undefined);
+await click('Восстановить…');await click('Восстановить');
+await p.waitForFunction(()=>window.restore);
+assert.deepEqual(await p.evaluate(()=>window.restore),['a','test.point']);
+await click('Операции');await p.getByText(/Восстановление VPS/).waitFor();
 const open=async()=>{await p.locator('.server-item').filter({hasText:'Bridge'}).click();await click('Обслуживание');await click('Роль и очистка VPS')};
 await p.locator('.server-item').filter({hasText:'Bridge'}).click();
+await p.locator('.section-tabs').getByText('Копии').click();
+await p.getByText('Восстановить…',{exact:true}).waitFor();
+if(process.env.PP_SHOTS)await p.screenshot({path:process.env.PP_SHOTS+'/points.png'});
+assert.equal(await p.evaluate(()=>document.querySelector('.main').scrollWidth>document.querySelector('.main').clientWidth),false);
 await click('Резерв SNI');
 await click('Автоподбор из разрешённых доменов');
 await p.locator('textarea[aria-label]').fill('b.test c.test d.test');await click('Подобрать из списка');

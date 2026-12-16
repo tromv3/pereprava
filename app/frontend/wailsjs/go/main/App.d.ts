@@ -45,6 +45,8 @@ export function ClientState():Promise<main.ClientInfo>;
 
 export function CloseExit(arg1:string):Promise<void>;
 
+export function CreatePoint(arg1:string):Promise<void>;
+
 export function DeleteServer(arg1:string):Promise<void>;
 
 export function ExitLink(arg1:string):Promise<string>;
@@ -87,6 +89,8 @@ export function OpenExit(arg1:string):Promise<void>;
 
 export function QRCode(arg1:string):Promise<string>;
 
+export function RecoveryPoints(arg1:string):Promise<Array<main.PointInfo>>;
+
 export function RemoveDirect(arg1:string,arg2:string):Promise<void>;
 
 export function RemoveExit(arg1:string,arg2:string):Promise<void>;
@@ -98,6 +102,8 @@ export function Reserve(arg1:string,arg2:string,arg3:Array<string>):Promise<any>
 export function ResetUserTraffic(arg1:string,arg2:string):Promise<any>;
 
 export function RestoreBackup(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<any>;
+
+export function RestorePoint(arg1:string,arg2:string):Promise<void>;
 
 export function SaveServer(arg1:main.ServerInput):Promise<main.ServerView>;
 

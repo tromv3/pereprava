@@ -124,7 +124,31 @@ export namespace main {
 		}
 	}
 	
-	export class ServerInput {
+	export class PointInfo {
+	    key: string;
+	    time: number;
+	    reason: string;
+	    role: string;
+	    port: number;
+	    hasPP: boolean;
+	    opened: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new PointInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.time = source["time"];
+	        this.reason = source["reason"];
+	        this.role = source["role"];
+	        this.port = source["port"];
+	        this.hasPP = source["hasPP"];
+	        this.opened = source["opened"];
+	    }
+	}
+export class ServerInput {
 	    id: string;
 	    name: string;
 	    host: string;

@@ -237,3 +237,45 @@ th { white-space: nowrap; }
 .reserve .panel { margin-bottom:8px; }
 .reserve [role=status] { overflow-wrap:anywhere; }
 @media (max-width:940px) { .reserve-line {grid-template-columns:85px 1fr} .reserve-line small {grid-column:2;} }
+
+/* Workspace and server navigation */
+#app {grid-template-columns:224px minmax(0,1fr)}
+.main {min-width:0;padding:28px clamp(20px,3vw,48px) 48px;scrollbar-gutter:stable}
+.main > h2 {font-size:24px;letter-spacing:-.6px}
+.side {padding:22px 14px 14px;gap:12px;background:var(--panel)}
+.side h1,.nav-item,.connection-summary,.page-title,.side-label,.point-row {display:flex;align-items:center;gap:12px}
+.side h1 {font-size:19px;letter-spacing:-.5px;margin:0 6px 12px}
+.side svg,.connection-summary svg {flex:none;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.side h1 svg {width:34px;height:34px;padding:5px;border-radius:10px;color:#99f5e1;background:#143962}
+.nav-item {width:100%;border:0;padding:10px 12px;margin:1px 0;font-weight:500;text-align:left;background:transparent}
+.nav-item small {margin-left:auto;color:var(--ok)}
+.side-label,.page-title,.point-row {justify-content:space-between}
+.side-label {padding:16px 6px 0;border-top:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.6px;text-transform:uppercase}
+.side-label .link-btn {font-size:20px;line-height:1;padding:2px 6px;text-decoration:none}
+.side input {font-size:13px;border-radius:8px}
+.server-item {padding:9px 12px;border-radius:8px;overflow-wrap:anywhere}
+.server-item small {margin:2px 0 0 15px}
+.nav-item:hover,.server-item:hover {background:var(--bg)}
+.nav-item.selected,.server-item.active {background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.section-tabs {display:flex;flex-wrap:wrap;gap:4px;padding-bottom:14px;border-bottom:1px solid var(--line);margin:0 0 20px}
+.section-tabs button {font-size:13px;color:var(--muted);background:transparent;padding:7px 10px;border-color:transparent}
+.section-tabs button[aria-pressed=true] {background:var(--panel);color:var(--accent);border-color:var(--line);font-weight:600;box-shadow:0 1px 3px #162c4c0a}
+.section-body {min-width:0}
+.section-body .panel {overflow-x:auto;border-radius:12px;padding:20px}
+.section-body > section > .reserve > summary {pointer-events:none;list-style:none}
+.connection-summary {padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:16px;margin-bottom:24px}
+.connection-summary svg {padding:12px;width:50px;height:50px;border-radius:50%;background:var(--side);color:var(--accent)}
+.connection-summary strong {font-size:17px}
+.connection-summary button {margin-left:auto;padding:10px 16px}
+.connection-summary small,.server-card small,.point-row small {display:block;color:var(--muted);margin-top:4px;font-size:13px}
+.page-title {margin:12px 0}
+.page-title h3 {margin:0;font-size:16px}
+.server-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:12px}
+.server-card {text-align:left;padding:18px;border-radius:12px;overflow-wrap:anywhere}
+.server-card strong {font-size:16px}
+.server-card span:not(.dot) {display:block;margin-top:18px;font-size:13px}
+.point-row {border-top:1px solid var(--line);padding:16px 0;flex-wrap:wrap}
+.points {margin-top:14px}
+.points > div:last-child {margin-top:16px}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:940px){#app{grid-template-columns:190px minmax(0,1fr)}.side{padding:18px 10px}.main{padding:20px}.section-tabs{gap:2px}.connection-summary{padding:16px}}

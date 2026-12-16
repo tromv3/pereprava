@@ -86,6 +86,10 @@ export function CloseExit(arg1) {
   return window['go']['main']['App']['CloseExit'](arg1);
 }
 
+export function CreatePoint(arg1) {
+  return window['go']['main']['App']['CreatePoint'](arg1);
+}
+
 export function DeleteServer(arg1) {
   return window['go']['main']['App']['DeleteServer'](arg1);
 }
@@ -170,6 +174,10 @@ export function QRCode(arg1) {
   return window['go']['main']['App']['QRCode'](arg1);
 }
 
+export function RecoveryPoints(arg1) {
+  return window['go']['main']['App']['RecoveryPoints'](arg1);
+}
+
 export function RemoveDirect(arg1, arg2) {
   return window['go']['main']['App']['RemoveDirect'](arg1, arg2);
 }
@@ -192,6 +200,10 @@ export function ResetUserTraffic(arg1, arg2) {
 
 export function RestoreBackup(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['RestoreBackup'](arg1, arg2, arg3, arg4);
+}
+
+export function RestorePoint(arg1, arg2) {
+  return window['go']['main']['App']['RestorePoint'](arg1, arg2);
 }
 
 export function SaveServer(arg1) {
