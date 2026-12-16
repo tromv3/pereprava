@@ -1,4 +1,6 @@
-# Переправа Mobile — экспериментальный модуль
+# Переправа для Android
+
+[Скачать APK из последнего стабильного релиза](https://github.com/tromv3/pereprava/releases/latest). Для входного сервера нужен IPv4. Перед переходом с Preview сохраните ссылки и настройки. Если подписи различаются, потребуется переустановка.
 
 Поддерживает несколько профилей VLESS + Reality (TCP). В разделе «Профиль»
 вставьте ссылку или выберите изображение с QR и подтвердите сохранение.
@@ -43,7 +45,7 @@ python3 ./exitctl status --json | python3 tools/export-sni.py /var/www/profiles/
 с проверкой SHA-256. Для сборки без сети заранее поместите JAR
 в `android/build/zxing-core-3.5.3.jar`.
 
-Добавлены экспериментальный Android VpnService и адаптер libXray Invoke v3.
+Клиент использует Android VpnService и адаптер libXray Invoke v3.
 Без совместимого AAR VPN недоступен. Испытания на эмуляторе описаны
 в [дорожной карте](../docs/ROADMAP.md).
 
