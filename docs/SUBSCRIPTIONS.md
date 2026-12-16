@@ -119,7 +119,7 @@ systemd credentials. Издатель работает отдельно. Certbot
 правами администратора. Пути к exitctl и каталогу сайта замените своими.
 
 ```sh
-install -m 0755 pereprava-0.9.0-preview.6-pp-sub-linux-amd64 /usr/local/bin/pp-sub
+install -m 0755 pereprava-0.9.0-pp-sub-linux-amd64 /usr/local/bin/pp-sub
 install -d -m 0700 /var/lib/pp-sub
 install -d -m 0755 /var/www/pp
 ```

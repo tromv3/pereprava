@@ -169,7 +169,7 @@ public class MainActivity extends Activity {
         }
         root.addView(nav);
         LinearLayout home = column(bodies[0], 0xff102f43);
-        label(home, "П Е Р Е П Р А В А    /    PREVIEW", 12, 0xff82e7cc);
+        label(home, "П Е Р Е П Р А В А    /    VPN", 12, 0xff82e7cc);
         home.addView(new BridgeArt(this), new LinearLayout.LayoutParams(-1, dp(112)));
         headline = label(home, "", 26, -1);
         vpnStatus = label(home, "", 16, 0xffd0e3ef);
