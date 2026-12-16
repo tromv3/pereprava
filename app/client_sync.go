@@ -2,12 +2,13 @@ package main
 
 import (
 	"net"
+	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"vless-bridge/internal/client"
 )
 
@@ -61,7 +62,7 @@ func localNetworks() string {
 	var ips []string
 	interfaces, _ := net.Interfaces()
 	for _, i := range interfaces {
-		if i.Flags&net.FlagUp == 0 || len(i.HardwareAddr) == 0 {
+		if i.Flags&net.FlagUp == 0 || len(i.HardwareAddr) == 0 || i.Name == client.TunName || i.Name == "pereprava0" {
 			continue
 		}
 		addrs, _ := i.Addrs()
@@ -76,13 +77,54 @@ func localNetworks() string {
 	return strings.Join(ips, ",")
 }
 
+// Never use environment proxy settings or fall back to a direct request.
+func tunnelOnline(port int, targets ...string) bool {
+	proxy := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	tr := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	c := http.Client{Transport: tr, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, target := range targets {
+		resp, err := c.Get(target)
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode == 200 || resp.StatusCode == 204 {
+			return true
+		}
+	}
+	return false
+}
+
+type linkWatch struct {
+	last, repaired time.Time
+	networks       string
+	misses         int
+}
+
+func (w *linkWatch) observe(now time.Time, current string, ok bool) bool {
+	woke := !w.last.IsZero() && now.Unix()-w.last.Unix() > 60
+	moved := !w.last.IsZero() && current != "" && current != w.networks
+	w.networks, w.last = current, now
+	if ok {
+		w.misses = 0
+	} else {
+		w.misses++
+	}
+	if woke || moved || (w.misses >= 2 && now.Sub(w.repaired) >= time.Minute) {
+		w.repaired = now
+		w.misses = 0
+		return true
+	}
+	return false
+}
+
 func (a *App) watchClient(stop <-chan struct{}) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	var last, syncAt, repaired time.Time
+	var syncAt, retryAt time.Time
+	var watch linkWatch
 	var generation uint64
-	misses := 0
-	networks := ""
 	for {
 		select {
 		case <-stop:
@@ -93,35 +135,55 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		cs.opMu.Lock()
 		req, id := cs.running, cs.generation
 		running := cs.runner.Running()
+		locked := cs.guard != nil
 		cs.opMu.Unlock()
+		now := time.Now()
 		if !running {
+			if locked && !now.Before(retryAt) {
+				retryAt = now.Add(time.Minute)
+				cs.opMu.Lock()
+				if cs.generation == id && cs.guard != nil && !cs.runner.Running() {
+					if err := a.clientConnectLocked(req, true); err != nil {
+						a.guardFailure(err)
+					}
+				}
+				cs.opMu.Unlock()
+			}
 			continue
 		}
-		now := time.Now()
 		current := localNetworks()
 		if generation != id {
-			networks = current
-			generation, last, syncAt, misses = id, now, now.Add(time.Minute), 0
+			watch.last = time.Time{}
+			watch.misses = 0
+			generation = id
+			if syncAt.IsZero() {
+				syncAt = now.Add(time.Minute)
+			}
 		}
-		// Wall clock includes sleep on platforms whose monotonic clock pauses.
-		woke := now.Unix()-last.Unix() > 60
-		last = now
-		if localReady(clientSocksPort) && localReady(clientHTTPPort) {
-			misses = 0
-		} else {
-			misses++
+		online := localReady(clientSocksPort) && tunnelOnline(clientHTTPPort, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace")
+		cs.opMu.Lock()
+		if cs.generation != id || !cs.runner.Running() {
+			cs.opMu.Unlock()
+			continue
 		}
-		moved := networks != "" && current != "" && networks != current
-		if current != "" {
-			networks = current
+		health := "offline"
+		if online {
+			health = "online"
 		}
-		repair := (woke || moved || misses >= 2) && now.Sub(repaired) > 2*time.Minute
-		check := (req.ServerID != "" || req.feed.Source != "") && (woke || !now.Before(syncAt))
-		if repair {
-			repaired = now
+		cs.mu.Lock()
+		notify := cs.health != health
+		cs.health = health
+		cs.mu.Unlock()
+		cs.opMu.Unlock()
+		if notify {
+			a.emitClientState()
 		}
+		repair := watch.observe(now, current, online)
+		check := (req.ServerID != "" || req.feed.Source != "") && !now.Before(syncAt)
 		if repair || check {
-			syncAt = now.Add(time.Minute)
+			if !repair {
+				syncAt = now.Add(time.Minute)
+			}
 			a.refreshRunning(req, id, repair)
 		}
 	}
@@ -132,7 +194,9 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 	old := req
 	var next string
 	var valid bool
-	if req.feed.Source != "" {
+	if repair {
+		next, valid = req.Link, true
+	} else if req.feed.Source != "" {
 		fresh, err := req.feed.Fetch()
 		valid = err == nil
 		req.feed, next = fresh, fresh.Link
@@ -164,7 +228,7 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		cs.notice = notice
 		cs.mu.Unlock()
 		if notify {
-			runtime.EventsEmit(a.ctx, "client")
+			a.emitClientState()
 		}
 		return
 	}
@@ -177,11 +241,18 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		changed = false
 	}
 	if err != nil && !cs.runner.Running() {
+		if cs.guard != nil {
+			a.guardFailure(err)
+			return
+		}
 		a.clientDisconnectLocked()
 	}
 	cs.mu.Lock()
 	if err != nil {
 		cs.err = "Не удалось восстановить клиент. Проверьте подключение и повторите попытку."
+		if cs.guard != nil && changed {
+			cs.err = "Профиль не применён. Для смены IP или порта с Kill Switch отключитесь и подключитесь заново."
+		}
 	} else if changed {
 		cs.notice = "Ссылка обновлена. Клиент переподключён."
 	} else {

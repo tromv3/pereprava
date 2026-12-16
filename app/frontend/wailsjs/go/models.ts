@@ -36,6 +36,7 @@ export namespace backup {
 export namespace main {
 	
 	export class ClientRequest {
+	    killSwitch: boolean;
 	    directSites: string;
 	    directApps: string;
 	    link: string;
@@ -52,6 +53,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.killSwitch = source["killSwitch"];
 	        this.directSites = source["directSites"];
 	        this.directApps = source["directApps"];
 	        this.link = source["link"];
@@ -64,6 +66,8 @@ export namespace main {
 	    }
 	}
 	export class ClientInfo {
+	    health: string;
+	    killSwitch: boolean;
 	    notice: string;
 	    running: boolean;
 	    name: string;
@@ -87,6 +91,8 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.health = source["health"];
+	        this.killSwitch = source["killSwitch"];
 	        this.notice = source["notice"];
 	        this.running = source["running"];
 	        this.name = source["name"];

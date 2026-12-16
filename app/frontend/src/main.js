@@ -389,7 +389,7 @@ function serverCards(){
 function renderEmpty(){
   const cs=state.client||{};
   const saved=cs.saved;
-  const quick=!cs.running&&saved?.link;
+  const quick=!cs.running&&!cs.killSwitch&&saved?.link;
   const problem=h('div',{role:'status'});
   const resume=async e=>{
     const btn=e.currentTarget;
@@ -405,10 +405,10 @@ function renderEmpty(){
   };
   render([h('h2',{},'Обзор'),h('p',{class:'subtitle'},'Этот компьютер и ваши серверы'),
     h('div',{class:'connection-summary'},icon('client'),h('div',{},
-      h('strong',{},cs.running?'Подключено':'Нет подключения'),
-      h('small',{},cs.running?(cs.name||cs.host):quick?
-        [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
-      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running?'Управление':quick?'Быстрое подключение':'Подключиться')),
+      h('strong',{},cs.running&&cs.health==='offline'?'Нет ответа по HTTPS':cs.killSwitch?(cs.running?'TUN · Kill Switch включён':'Kill Switch · сеть заблокирована'):cs.running?'Подключено':'Нет подключения'),
+      h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch?'Ожидание перезапуска ядра':quick?
+        [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.killSwitch?'TUN + Kill Switch':saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
+      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch?'Управление':quick?'Быстрое подключение':'Подключиться')),
     problem,
     h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
@@ -2012,8 +2012,8 @@ function renderClient() {
   const showError = (e) => errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
   const logBox = h('div', { class: 'log', hidden: !(cs.log || []).length }, (cs.log || []).join('\n'));
 
-  if (cs.running) {
-    const offBtn = h('button', { class: 'danger' }, 'Отключиться');
+  if (cs.running || cs.killSwitch) {
+    const offBtn = h('button', { class: 'danger' }, cs.killSwitch?'Отключить VPN и снять блокировку':'Отключиться');
     offBtn.addEventListener('click', async () => {
       offBtn.disabled = true;
       await ClientDisconnect();
@@ -2021,7 +2021,10 @@ function renderClient() {
     });
     const mode = cs.tun ? 'tun' : cs.systemProxy ? 'proxy' : 'local';
     render(h('div', {},
-      h('div', { class: 'panel' }, h('h3', {}, 'Клиент запущен'),
+      h('div', { class: 'panel' }, h('h3', {}, cs.running?'Клиент запущен':'Сеть заблокирована'),
+        cs.killSwitch && h('p',{class:'notice'},'Kill Switch включён. При остановке ядра блокировка сохраняется до отключения или выхода из приложения.'),
+        cs.error && h('p',{class:'error'},cs.error),
+        cs.running && h('p',{class:cs.health==='offline'?'warn':'hint'},cs.health==='online'?'HTTPS через прокси доступен':cs.health==='offline'?'Нет ответа по HTTPS. Автовосстановление включено.':'Ожидание проверки HTTPS…'),
         h('p', {class:'hint'}, saved.serverId ? 'Автообновление из панели каждую минуту · ' + (saved.user === '@exit' ? 'Выходная нода' : saved.user) : saved.link?.startsWith('https://') ? 'Подписка Переправы · проверка каждую минуту' : 'Личная ссылка · обновляется вручную'),
         cs.notice && h('p', {class:'hint'}, cs.notice),
         h('div', { class: 'stats' },
@@ -2030,7 +2033,7 @@ function renderClient() {
           stat('SOCKS5', `127.0.0.1:${cs.socksPort}`),
           stat('HTTP', `127.0.0.1:${cs.httpPort}`),
           cs.tun && stat('DNS через VPN', cs.dnsServers || '1.1.1.1, 8.8.8.8'),
-          cs.country && stat('Напрямую', COUNTRIES[cs.country] || cs.country.toUpperCase())),
+          !cs.killSwitch && cs.country && stat('Напрямую', COUNTRIES[cs.country] || cs.country.toUpperCase())),
         h('p', { class: 'hint', style: 'margin:8px 0' }, CLIENT_MODES[mode][1]),
         h('div', { class: 'row' }, offBtn)),
       h('details', { class: 'panel' }, h('summary', {}, 'Журнал Xray'), logBox.hidden ? h('p', { class: 'hint' }, 'Пока нет предупреждений и ошибок.') : logBox)));
@@ -2088,6 +2091,9 @@ function renderClient() {
   let mode = saved.tun ? 'tun' : (saved.systemProxy === false && saved.link) ? 'local' : 'proxy';
   const modeHint = h('p', { class: 'hint' });
   const adminBox = h('div');
+  const kill=h('input',{type:'checkbox',checked:!!saved.killSwitch,style:'width:auto;margin-right:6px'});
+  const killBox=h('div',{},h('label',{},kill,'Kill Switch · блокировать трафик вне VPN'),
+    h('p',{class:'hint'},'Нужен IPv4 сервера. Исключения и доступ к локальной сети приостанавливаются. Отключение VPN или выход из приложения снимает блокировку. На Linux нужны nftables и подтверждение прав.'));
   const dnsInput = h('input', {value: saved.dnsServers || '', placeholder: '1.1.1.1, 8.8.8.8'});
   const sitesInput = h('textarea', {rows: 3, placeholder: 'example.org\n192.168.1.0/24'}, saved.directSites || '');
   const appsInput = h('textarea', {rows: 3, placeholder: 'chrome.exe\ntelegram.exe'}, saved.directApps || '');
@@ -2113,6 +2119,7 @@ function renderClient() {
   const dnsBox = h('div', {}, h('h4', {}, 'DNS через VPN (TUN)'), dnsInput,
     h('p', {class: 'hint'}, 'IPv4-адреса резолверов через запятую (до 4). Пустое поле — стандартные DNS. Это не гарантирует отсутствие всех DNS-утечек.'));
   const showMode = () => {
+    killBox.hidden=mode!=='tun';
     appsBox.hidden = mode !== 'tun';
     dnsBox.hidden = mode !== 'tun';
     modeHint.textContent = CLIENT_MODES[mode][1];
@@ -2142,6 +2149,14 @@ function renderClient() {
 
   const countryOn = h('input', { type: 'checkbox', checked: !!saved.country, style: 'width:auto;margin-right:6px' });
   const [countryField, countryList] = countryInput(saved.country || 'ru');
+  const showSplit=()=>{
+    const strict=mode==='tun'&&kill.checked;
+    exclusionsBox.hidden=strict;
+    countryOn.disabled=countryField.disabled=strict;
+  };
+  kill.addEventListener('change',showSplit);
+  for(const label of modeRadios)label.addEventListener('change',showSplit);
+  showSplit();
 
   const connectBtn = h('button', {}, 'Подключиться');
   connectBtn.addEventListener('click', async () => {
@@ -2163,6 +2178,7 @@ function renderClient() {
     try {
       await ClientConnect({
         link, serverId, user, systemProxy: mode === 'proxy', tun: mode === 'tun',
+        killSwitch:mode==='tun'&&kill.checked,
         country: countryOn.checked ? countryField.value.trim().toLowerCase() : '',
         dnsServers: dnsInput.value.trim(),
         directSites: sitesInput.value.trim(), directApps: appsInput.value.trim(),
@@ -2186,7 +2202,8 @@ function renderClient() {
       h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Подписка Переправы или своя ссылка VLESS'),
       personal,
       h('h4', {}, 'Режим'),
-      h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox,
+      h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox, killBox,
+      h('p',{class:'hint'},'Клиент проверяет HTTPS через прокси каждые 15 секунд и переподключается при сбоях, смене сети и после сна.'),
       h('details', {class:'client-options'}, h('summary',{},'DNS и исключения маршрутизации'),
       dnsBox,
       exclusionsBox,

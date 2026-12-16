@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -28,6 +29,7 @@ const (
 
 // ClientRequest — с чем подключаться.
 type ClientRequest struct {
+	KillSwitch  bool `json:"killSwitch"`
 	feed        subscription.Profile
 	DirectSites string `json:"directSites"`
 	DirectApps  string `json:"directApps"`
@@ -42,6 +44,7 @@ type ClientRequest struct {
 
 // clientSaved — последние настройки клиента в client.json; ссылка зашифрована (store.Encrypt).
 type clientSaved struct {
+	KillSwitch  bool   `json:"killSwitch"`
 	DirectSites string `json:"directSites"`
 	DirectApps  string `json:"directApps"`
 	LinkEnc     string `json:"link"`
@@ -55,6 +58,8 @@ type clientSaved struct {
 
 // ClientInfo — состояние клиента для интерфейса.
 type ClientInfo struct {
+	Health      string        `json:"health"`
+	KillSwitch  bool          `json:"killSwitch"`
 	Notice      string        `json:"notice"`
 	Running     bool          `json:"running"`
 	Name        string        `json:"name"`
@@ -74,6 +79,9 @@ type ClientInfo struct {
 }
 
 type clientState struct {
+	health     string
+	guard      client.Guard // writes under opMu and mu, reads under either lock
+	endpoint   netip.AddrPort
 	stop       chan struct{}
 	notice     string
 	opMu       sync.Mutex
@@ -118,7 +126,9 @@ func (a *App) ClientState() ClientInfo {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	info := ClientInfo{
-		Running: cs.runner.Running(), Name: cs.name, Host: cs.host,
+		Health:     cs.health,
+		KillSwitch: cs.guard != nil,
+		Running:    cs.runner.Running(), Name: cs.name, Host: cs.host,
 		SocksPort: clientSocksPort, HTTPPort: clientHTTPPort,
 		SystemProxy: cs.running.SystemProxy, TUN: cs.running.TUN, Country: cs.running.Country,
 		DNSServers: cs.running.DNSServers,
@@ -154,7 +164,7 @@ func (a *App) loadClientSaved() (ClientRequest, error) {
 		}
 		link = req.feed.Link
 	}
-	return ClientRequest{feed: req.feed, Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country, DNSServers: s.DNSServers, DirectSites: s.DirectSites, DirectApps: s.DirectApps}, nil
+	return ClientRequest{KillSwitch: s.KillSwitch, feed: req.feed, Link: link, ServerID: s.ServerID, User: s.User, SystemProxy: s.SystemProxy, TUN: s.TUN, Country: s.Country, DNSServers: s.DNSServers, DirectSites: s.DirectSites, DirectApps: s.DirectApps}, nil
 }
 
 func (a *App) saveClient(req ClientRequest) error {
@@ -170,7 +180,7 @@ func (a *App) saveClient(req ClientRequest) error {
 	if err != nil {
 		return err
 	}
-	data, _ := json.MarshalIndent(clientSaved{LinkEnc: enc, ServerID: req.ServerID, User: req.User,
+	data, _ := json.MarshalIndent(clientSaved{KillSwitch: req.KillSwitch, LinkEnc: enc, ServerID: req.ServerID, User: req.User,
 		SystemProxy: req.SystemProxy, TUN: req.TUN, Country: req.Country, DNSServers: req.DNSServers, DirectSites: req.DirectSites, DirectApps: req.DirectApps}, "", "  ")
 	f, err := os.CreateTemp(a.store.Dir(), ".client-*")
 	if err != nil {
@@ -196,6 +206,9 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs := &a.client
 	cs.opMu.Lock()
 	defer cs.opMu.Unlock()
+	if cs.guard != nil {
+		return errors.New("сначала отключите действующий Kill Switch")
+	}
 	fallback := false
 	if strings.HasPrefix(req.Link, "https://") {
 		if req.ServerID != "" {
@@ -231,7 +244,26 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 	if err != nil {
 		return err
 	}
-	domains, ips, processes, err := client.ParseExclusions(req.DirectSites, req.DirectApps)
+	var ep netip.AddrPort
+	if req.KillSwitch {
+		if !req.TUN || req.SystemProxy {
+			return errors.New("Kill Switch требует режим TUN")
+		}
+		ep, err = client.GuardEndpoint(link)
+		if err != nil {
+			return err
+		}
+		if cs.guard != nil && cs.endpoint != ep {
+			return errors.New("для смены адреса Kill Switch переподключитесь вручную")
+		}
+	} else if cs.guard != nil {
+		return errors.New("Kill Switch включён")
+	}
+	sites, apps := req.DirectSites, req.DirectApps
+	if req.KillSwitch {
+		sites, apps = "", ""
+	}
+	domains, ips, processes, err := client.ParseExclusions(sites, apps)
 	if err != nil {
 		return err
 	}
@@ -273,7 +305,8 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 		}
 	}
 	opts := client.Options{SocksPort: clientSocksPort, HTTPPort: clientHTTPPort, TUN: req.TUN, DNSServers: req.DNSServers}
-	if req.Country != "" {
+	opts.KillSwitch = req.KillSwitch
+	if req.Country != "" && !req.KillSwitch {
 		geoip, _ := os.ReadFile(filepath.Join(dir, "geoip.dat"))
 		geosite, _ := os.ReadFile(filepath.Join(dir, "geosite.dat"))
 		opts.DirectDomains, opts.DirectIPs, err = client.CountryRules(req.Country, geoip, geosite)
@@ -299,6 +332,7 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 	started := false // protected by opMu, including the exit callback
 	cs.mu.Lock()
 	cs.notice, cs.err = "", ""
+	cs.health = ""
 	cs.mu.Unlock()
 	cs.runner.SetOnExit(func(err error) {
 		cs.opMu.Lock()
@@ -320,9 +354,14 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 		cs.generation++
 		_ = client.RestoreSystemProxy(a.proxyBackup())
 		cs.mu.Lock()
-		cs.running = ClientRequest{}
+		if cs.guard == nil {
+			cs.running = ClientRequest{}
+		}
 		cs.notice = ""
 		cs.err = "Xray завершился сам; VPN не защищает трафик: " + fmt.Sprint(err)
+		if cs.guard != nil {
+			cs.err = "Ядро остановлено. Kill Switch сохраняет блокировку."
+		}
 		cs.mu.Unlock()
 		a.emitClientState()
 	})
@@ -333,8 +372,27 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 			return errors.New(hint + " Нажмите «Дать права для TUN».")
 		}
 	}
+	if req.KillSwitch && cs.guard == nil {
+		g, err := client.OpenGuard(ep)
+		if err != nil {
+			return fmt.Errorf("Kill Switch не включён, запуск отменён: %w", err)
+		}
+		cs.mu.Lock()
+		cs.guard, cs.endpoint, cs.running = g, ep, req
+		cs.mu.Unlock()
+	}
 	if err := cs.runner.Start(exe, cfgPath, dir, clientSocksPort); err != nil {
+		if cs.guard != nil {
+			a.guardFailure(err)
+		}
 		return err
+	}
+	if cs.guard != nil {
+		if err := cs.guard.Bind(); err != nil {
+			cs.runner.Stop()
+			a.guardFailure(err)
+			return err
+		}
 	}
 	if req.SystemProxy && !req.TUN {
 		if err := client.SetSystemProxy(clientHTTPPort, a.proxyBackup()); err != nil {
@@ -369,11 +427,36 @@ func (a *App) ClientDisconnect() {
 func (a *App) clientDisconnectLocked() {
 	a.client.generation++
 	a.client.runner.Stop()
+	a.releaseGuard()
 	_ = client.RestoreSystemProxy(a.proxyBackup())
 	a.client.mu.Lock()
 	a.client.running = ClientRequest{}
+	a.client.health = ""
 	a.client.mu.Unlock()
 	a.emitClientState()
+}
+
+func (a *App) guardFailure(err error) {
+	cs := &a.client
+	cs.mu.Lock()
+	cs.err = "Kill Switch сохраняет блокировку. " + err.Error()
+	cs.mu.Unlock()
+	a.emitClientState()
+}
+
+func (a *App) releaseGuard() {
+	cs := &a.client
+	if cs.guard == nil {
+		return
+	}
+	err := cs.guard.Close()
+	cs.mu.Lock()
+	cs.guard = nil
+	cs.err, cs.notice = "", ""
+	if err != nil {
+		cs.err = "Не удалось подтвердить снятие Kill Switch: " + err.Error()
+	}
+	cs.mu.Unlock()
 }
 
 // ClientEnableTUN даёт права для режима TUN: в Windows перезапускает приложение от администратора,

@@ -9,7 +9,8 @@ window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
 Health:()=>({installed:true,problems:[],warnings:[]}),
-ClientState:()=>({running:false,saved:{link:'vless://fixture',tun:true,directSites:['example.org']}}),
+ClientState:()=>({running:false,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
+ClientDisconnect:()=>{window.locked=false},
 ClientConnect:r=>{window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
 ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22},{id:'offline',name:'Offline',host:'192.0.2.99'}].filter(s=>s.id!==window.removed),
 Status:id=>id==='offline'?Promise.reject(Error('SSH unavailable')):({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
@@ -25,7 +26,20 @@ const click=t=>p.getByText(t,{exact:true}).first().click();
 await p.setViewportSize({width:860,height:650});
 await p.locator('.server-card').first().waitFor();
 await click('Быстрое подключение');
-assert.deepEqual(await p.evaluate(()=>window.quick),{link:'vless://fixture',tun:true,directSites:['example.org']});
+assert.deepEqual(await p.evaluate(()=>window.quick),{link:'vless://fixture',tun:true,directSites:'example.org'});
+await click('Подключение');
+const guard=p.getByRole('checkbox',{name:/Kill Switch/});
+await guard.check();
+await p.getByLabel('Системный прокси').check();
+assert.ok(await guard.isHidden());
+await p.getByLabel('Весь трафик (TUN)').check();
+assert.ok(await guard.isChecked());
+await p.evaluate(()=>{window.locked=true});
+await click('Подключиться');
+await p.getByText('Сеть заблокирована',{exact:true}).waitFor();
+assert.equal(await p.evaluate(()=>window.quick.killSwitch),true);
+await click('Отключить VPN и снять блокировку');
+await p.waitForFunction(()=>window.locked===false);
 await p.locator('.server-item').filter({hasText:'Offline'}).click();
 await p.getByText(/SSH unavailable/).first().waitFor();
 await click('Убрать из списка');await click('Убрать');

@@ -77,6 +77,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: sudo bash tests/test_interface_namespace.sh
+      - name: Kill Switch в отдельном сетевом пространстве
+        run: |
+          command -v nft || (sudo apt-get update -qq && sudo apt-get install -y nftables)
+          sudo unshare -n python3 tests/kill_switch_linux.py
 
   app:
     name: Приложение (Go, Windows)
@@ -94,6 +98,7 @@ jobs:
         shell: bash
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - run: go vet ./...
+      - run: go test ./internal/client -run WindowsGuard -v -count=1
       - run: go test ./... -count=1
 
   app-linux:

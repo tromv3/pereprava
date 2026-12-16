@@ -112,6 +112,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.client.opMu.Lock()
 	a.client.generation++
 	a.client.runner.Stop()
+	a.releaseGuard()
 	a.restoreProxyAfterCrash()
 	a.client.opMu.Unlock()
 	a.mu.Lock()

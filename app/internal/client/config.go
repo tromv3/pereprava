@@ -10,9 +10,10 @@ import (
 
 // Options — как работает клиент.
 type Options struct {
-	SocksPort int  // локальный SOCKS5 на 127.0.0.1
-	HTTPPort  int  // локальный HTTP-прокси на 127.0.0.1, его ставит системный прокси
-	TUN       bool // весь трафик компьютера через виртуальный адаптер (нужны права администратора)
+	KillSwitch bool
+	SocksPort  int  // локальный SOCKS5 на 127.0.0.1
+	HTTPPort   int  // локальный HTTP-прокси на 127.0.0.1, его ставит системный прокси
+	TUN        bool // весь трафик компьютера через виртуальный адаптер (нужны права администратора)
 	// Сайты и адреса, которые идут напрямую, мимо сервера (например, сайты своей страны).
 	DirectDomains   []string
 	DirectIPs       []string
@@ -48,6 +49,15 @@ const TunName = "Pereprava"
 
 // Config собирает конфиг локального Xray.
 func Config(l Link, o Options) ([]byte, error) {
+	if o.KillSwitch {
+		if !o.TUN {
+			return nil, errors.New("Kill Switch работает только с TUN")
+		}
+		if _, err := GuardEndpoint(l); err != nil {
+			return nil, err
+		}
+		o.DirectDomains, o.DirectIPs, o.DirectProcesses = nil, nil, nil
+	}
 	if len(o.DirectProcesses) > 0 && !o.TUN {
 		return nil, errors.New("Исключения приложений доступны только в режиме TUN")
 	}
@@ -111,10 +121,12 @@ func Config(l Link, o Options) ([]byte, error) {
 		// DNS из адаптера отвечает Xray: запросы уходят через сервер.
 		rules = append(rules, map[string]any{"inboundTag": []string{"tun"}, "port": "53", "outboundTag": "dns"})
 	}
-	rules = append(rules,
-		map[string]any{"protocol": []string{"bittorrent"}, "outboundTag": "direct"},
-		map[string]any{"ip": []string{"geoip:private"}, "outboundTag": "direct"},
-	)
+	if !o.KillSwitch {
+		rules = append(rules,
+			map[string]any{"protocol": []string{"bittorrent"}, "outboundTag": "direct"},
+			map[string]any{"ip": []string{"geoip:private"}, "outboundTag": "direct"},
+		)
+	}
 	if len(o.DirectDomains) > 0 {
 		rules = append(rules, map[string]any{"domain": o.DirectDomains, "outboundTag": "direct"})
 	}
