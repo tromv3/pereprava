@@ -72,6 +72,21 @@ func TestLocalXrayRecovery(t *testing.T) {
 	if !unchanged {
 		t.Fatal("stale repair restarted client")
 	}
+	// Force configuration failure after stopping the runner. The last
+	// working profile must remain available until a retry or manual stop.
+	bad := req
+	bad.Country = "invalid-country"
+	a.refreshRunning(bad, repaired, true)
+	cs.opMu.Lock()
+	retryID, pending := cs.generation, cs.health == "retry"
+	cs.opMu.Unlock()
+	if !pending || cs.runner.Running() {
+		t.Fatal("missing delayed reconnect")
+	}
+	a.retryStopped(retryID)
+	if !cs.runner.Running() || !localReady(clientHTTPPort) || !localReady(clientSocksPort) {
+		t.Fatal("delayed reconnect did not restore the last working profile")
+	}
 	for i := 0; i < 2; i++ {
 		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$p=@(Get-Process -Name xray | Where-Object { $_.Path -eq $env:PP_TEST_COPY }); if ($p.Count -ne 1) {exit 1}; $p[0].Kill()`)
 		cmd.Env = append(os.Environ(), "PP_TEST_COPY="+exe)
@@ -95,6 +110,7 @@ func TestLocalXrayRecovery(t *testing.T) {
 	}
 	start()
 	a.ClientDisconnect()
+	a.retryStopped(retryID)
 	time.Sleep(500 * time.Millisecond)
 	if cs.runner.Running() {
 		t.Fatal("manual stop triggered recovery")

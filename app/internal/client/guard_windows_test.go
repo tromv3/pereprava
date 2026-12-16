@@ -1,11 +1,80 @@
 package client
 
 import (
+	"net"
+	"net/netip"
+	"os"
+	"testing"
+	"time"
+
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
-	"net/netip"
-	"testing"
 )
+
+// Only the two loopback sockets owned by this test can match. Production
+// exempts loopback, so we apply just the transport deny rule to this pair.
+func TestWindowsGuardPackets(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || !IsAdmin() {
+		t.Skip("isolated Windows runner required")
+	}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			dst, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+			src, err := net.DialUDP("udp", nil, dst.LocalAddr().(*net.UDPAddr))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			probe := func(want bool) {
+				t.Helper()
+				dst.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+				_, sendErr := src.Write([]byte("probe"))
+				var b [32]byte
+				n, err := dst.Read(b[:])
+				if want && (sendErr != nil || err != nil || n != 5) {
+					t.Fatalf("control: send=%v read=%v", sendErr, err)
+				}
+				if !want && !os.IsTimeout(err) {
+					t.Fatalf("blocked socket received %d bytes, err=%v", n, err)
+				}
+			}
+			probe(true)
+			func() {
+				s, err := wf.New(&wf.Options{Dynamic: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				id, err := windows.GenerateGUID()
+				if err != nil {
+					t.Fatal(err)
+				}
+				g := windowsGuard{Session: s, sub: wf.SublayerID(id)}
+				if err = s.AddSublayer(&wf.Sublayer{ID: g.sub, Name: "Pereprava loopback test", Weight: 0x7fff}); err != nil {
+					t.Fatal(err)
+				}
+				rules := guardRules(netip.MustParseAddrPort("192.0.2.1:443"))
+				r := rules[0]
+				if host == "::1" {
+					r = rules[2]
+				}
+				r.Conditions = []*wf.Match{eq(wf.FieldIPProtocol, uint8(17)),
+					eq(wf.FieldIPRemoteAddress, netip.MustParseAddr(host)),
+					eq(wf.FieldIPLocalPort, uint16(src.LocalAddr().(*net.UDPAddr).Port)),
+					eq(wf.FieldIPRemotePort, uint16(dst.LocalAddr().(*net.UDPAddr).Port))}
+				if err = g.add(r); err != nil {
+					t.Fatal(err)
+				}
+				probe(false)
+			}()
+			probe(true)
+		})
+	}
+}
 
 func TestWindowsGuardPolicy(t *testing.T) {
 	ep := netip.MustParseAddrPort("192.0.2.1:443")

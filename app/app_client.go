@@ -431,6 +431,9 @@ func (a *App) clientDisconnectLocked() {
 	_ = client.RestoreSystemProxy(a.proxyBackup())
 	a.client.mu.Lock()
 	a.client.running = ClientRequest{}
+	if a.client.health == "retry" {
+		a.client.err = ""
+	}
 	a.client.health = ""
 	a.client.mu.Unlock()
 	a.emitClientState()

@@ -389,7 +389,8 @@ function serverCards(){
 function renderEmpty(){
   const cs=state.client||{};
   const saved=cs.saved;
-  const quick=!cs.running&&!cs.killSwitch&&saved?.link;
+  const pending=cs.health==='retry';
+  const quick=!cs.running&&!cs.killSwitch&&!pending&&saved?.link;
   const problem=h('div',{role:'status'});
   const resume=async e=>{
     const btn=e.currentTarget;
@@ -405,10 +406,10 @@ function renderEmpty(){
   };
   render([h('h2',{},'Обзор'),h('p',{class:'subtitle'},'Этот компьютер и ваши серверы'),
     h('div',{class:'connection-summary'},icon('client'),h('div',{},
-      h('strong',{},cs.running&&cs.health==='offline'?'Нет ответа по HTTPS':cs.killSwitch?(cs.running?'TUN · Kill Switch включён':'Kill Switch · сеть заблокирована'):cs.running?'Подключено':'Нет подключения'),
-      h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch?'Ожидание перезапуска ядра':quick?
+      h('strong',{},pending?'Переподключение':cs.running&&cs.health==='offline'?'Нет ответа по HTTPS':cs.killSwitch?(cs.running?'TUN · Kill Switch включён':'Kill Switch · сеть заблокирована'):cs.running?'Подключено':'Нет подключения'),
+      h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch||pending?'Ожидание перезапуска ядра':quick?
         [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.killSwitch?'TUN + Kill Switch':saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
-      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch?'Управление':quick?'Быстрое подключение':'Подключиться')),
+      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch||pending?'Управление':quick?'Быстрое подключение':'Подключиться')),
     problem,
     h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
@@ -2012,7 +2013,7 @@ function renderClient() {
   const showError = (e) => errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
   const logBox = h('div', { class: 'log', hidden: !(cs.log || []).length }, (cs.log || []).join('\n'));
 
-  if (cs.running || cs.killSwitch) {
+  if (cs.running || cs.killSwitch || cs.health==='retry') {
     const offBtn = h('button', { class: 'danger' }, cs.killSwitch?'Отключить VPN и снять блокировку':'Отключиться');
     offBtn.addEventListener('click', async () => {
       offBtn.disabled = true;
@@ -2021,7 +2022,7 @@ function renderClient() {
     });
     const mode = cs.tun ? 'tun' : cs.systemProxy ? 'proxy' : 'local';
     render(h('div', {},
-      h('div', { class: 'panel' }, h('h3', {}, cs.running?'Клиент запущен':'Сеть заблокирована'),
+      h('div', { class: 'panel' }, h('h3', {}, cs.running?'Клиент запущен':cs.killSwitch?'Сеть заблокирована':'Переподключение'),
         cs.killSwitch && h('p',{class:'notice'},'Kill Switch включён. При остановке ядра блокировка сохраняется до отключения или выхода из приложения.'),
         cs.error && h('p',{class:'error'},cs.error),
         cs.running && h('p',{class:cs.health==='offline'?'warn':'hint'},cs.health==='online'?'HTTPS через прокси доступен':cs.health==='offline'?'Нет ответа по HTTPS. Автовосстановление включено.':'Ожидание проверки HTTPS…'),

@@ -113,6 +113,10 @@ func (a *App) shutdown(ctx context.Context) {
 	a.client.generation++
 	a.client.runner.Stop()
 	a.releaseGuard()
+	a.client.mu.Lock()
+	a.client.running = ClientRequest{}
+	a.client.health = ""
+	a.client.mu.Unlock()
 	a.restoreProxyAfterCrash()
 	a.client.opMu.Unlock()
 	a.mu.Lock()

@@ -135,19 +135,13 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		cs.opMu.Lock()
 		req, id := cs.running, cs.generation
 		running := cs.runner.Running()
-		locked := cs.guard != nil
+		waiting := cs.guard != nil || cs.health == "retry"
 		cs.opMu.Unlock()
 		now := time.Now()
 		if !running {
-			if locked && !now.Before(retryAt) {
+			if waiting && !now.Before(retryAt) {
 				retryAt = now.Add(time.Minute)
-				cs.opMu.Lock()
-				if cs.generation == id && cs.guard != nil && !cs.runner.Running() {
-					if err := a.clientConnectLocked(req, true); err != nil {
-						a.guardFailure(err)
-					}
-				}
-				cs.opMu.Unlock()
+				a.retryStopped(id)
 			}
 			continue
 		}
@@ -187,6 +181,31 @@ func (a *App) watchClient(stop <-chan struct{}) {
 			a.refreshRunning(req, id, repair)
 		}
 	}
+}
+
+func (a *App) retryStopped(id uint64) {
+	cs := &a.client
+	cs.opMu.Lock()
+	defer cs.opMu.Unlock()
+	if cs.generation != id || cs.runner.Running() || cs.running.Link == "" || (cs.guard == nil && cs.health != "retry") {
+		return
+	}
+	if err := a.clientConnectLocked(cs.running, true); err != nil {
+		a.repairFailure(err)
+	}
+}
+
+func (a *App) repairFailure(err error) {
+	cs := &a.client
+	if cs.guard != nil {
+		a.guardFailure(err)
+		return
+	}
+	cs.mu.Lock()
+	cs.health = "retry"
+	cs.err = "Не удалось запустить Xray. Повторим автоматически. Трафик может идти напрямую."
+	cs.mu.Unlock()
+	a.emitClientState()
 }
 
 func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
@@ -241,11 +260,8 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		changed = false
 	}
 	if err != nil && !cs.runner.Running() {
-		if cs.guard != nil {
-			a.guardFailure(err)
-			return
-		}
-		a.clientDisconnectLocked()
+		a.repairFailure(err)
+		return
 	}
 	cs.mu.Lock()
 	if err != nil {
