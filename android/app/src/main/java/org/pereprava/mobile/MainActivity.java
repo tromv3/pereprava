@@ -19,6 +19,7 @@ public class MainActivity extends Activity {
     private TextView comparison;
     private Button mtu, compare;
     private static final int VPN_REQUEST = 100;
+    private static final String VPN_NOTICE = "Приложения и сайты из исключений могут работать вне VPN. Для защиты при обрыве включите в системных настройках «Постоянный VPN» и «Блокировать соединения без VPN». Тогда исключённые приложения могут потерять доступ к сети.";
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable monitor = new Runnable() {
         public void run() {
@@ -92,7 +93,8 @@ public class MainActivity extends Activity {
             boolean on = index == i;
             pages[i].setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
             tabs[i].setSelected(on);
-            style(tabs[i], on ? INK : card, on ? card : INK);
+            style(tabs[i], on ? 0xff006957 : card, on ? 0xffffffff : INK);
+            tabs[i].setElevation(0);
         }
     }
 
@@ -187,6 +189,22 @@ public class MainActivity extends Activity {
         themeButton.setText("Тема · " + titles[chosen]);
         style(themeButton, PAPER, INK);
         settings.addView(themeButton);
+        label(settings, "Защита и уведомления", 20, INK);
+        label(settings, VPN_NOTICE, 15, INK);
+        label(settings, "Пока VPN работает, в шторке доступны состояние соединения и кнопка «Отключить». Если кнопки не видно, разверните уведомление.", 15, INK);
+        Button alerts = new Button(this);
+        alerts.setText("Настройки уведомлений VPN");
+        style(alerts, PAPER, INK);
+        alerts.setOnClickListener(v -> {
+            Intent intent = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
+            try { startActivity(intent); }
+            catch (android.content.ActivityNotFoundException e) {
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + getPackageName())));
+            }
+        });
+        settings.addView(alerts);
         themeButton.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setTitle("Оформление")
             .setSingleChoiceItems(titles, chosen, (dialog, index) -> {
                 getSharedPreferences("ui", MODE_PRIVATE).edit().putString("theme", themes[index]).apply();
@@ -214,10 +232,13 @@ public class MainActivity extends Activity {
         connect.setOnClickListener(v -> {
             if (!hasProfile) { showPage(1); return; }
             try { Profile.parse(store.load()); } catch (Exception e) { status.setText("Сначала сохраните профиль"); return; }
-            new android.app.AlertDialog.Builder(this).setMessage("Экспериментальное подключение: связь и защита от утечек не подтверждены. Начать?").setNegativeButton("Отмена",null).setPositiveButton("Начать",(d,w)-> {
-                Intent permission = VpnService.prepare(this);
-                if (permission != null) startActivityForResult(permission, VPN_REQUEST); else launchVPN();
-            }).show();
+            android.content.SharedPreferences prefs = getSharedPreferences("notifications", MODE_PRIVATE);
+            if (prefs.getBoolean("noticeSeen", false)) { prepareVpn(); return; }
+            new android.app.AlertDialog.Builder(this).setTitle("Защита при обрыве VPN").setMessage(VPN_NOTICE)
+                .setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)-> {
+                    prefs.edit().putBoolean("noticeSeen",true).apply();
+                    prepareVpn();
+                }).show();
         });
         disconnect = new Button(this); disconnect.setText("Отключить VPN"); home.addView(disconnect);
         LinearLayout shortcuts = column(bodies[0], card);
@@ -533,16 +554,28 @@ public class MainActivity extends Activity {
         }
         catch(Exception e) { status.setText("Сохранённый профиль недоступен. Можно удалить и импортировать заново."); }
     }
-    private void launchVPN() {
-        startForegroundService(new Intent(this,PerepravaVpnService.class).setAction(PerepravaVpnService.START));
+    private void prepareVpn() {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             android.content.SharedPreferences prefs = getSharedPreferences("notifications", MODE_PRIVATE);
             if (!prefs.getBoolean("asked", false)) {
                 prefs.edit().putBoolean("asked", true).apply();
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 503);
+                return;
             }
         }
+        requestVpnConsent();
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == 503 && results.length > 0) requestVpnConsent();
+    }
+    private void requestVpnConsent() {
+        Intent permission = VpnService.prepare(this);
+        if (permission != null) startActivityForResult(permission, VPN_REQUEST); else launchVPN();
+    }
+    private void launchVPN() {
+        startForegroundService(new Intent(this,PerepravaVpnService.class).setAction(PerepravaVpnService.START));
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) { super.onActivityResult(requestCode,resultCode,data); if (requestCode == 101 && resultCode == RESULT_OK && data != null && data.getData() != null) readImage(data.getData());
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) launchVPN(); }

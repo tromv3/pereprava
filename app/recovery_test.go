@@ -10,6 +10,26 @@ import (
 	"vless-bridge/internal/store"
 )
 
+func TestUninstallWithoutBackupRequiresExactAddress(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PEREPRAVA_KEY_FILE", filepath.Join(dir, "secret.key"))
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := s.Put(store.Server{Host: "192.0.2.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.store = s
+	for _, address := range []string{"", "192.0.2.10", "192.0.2.1 "} {
+		if err := a.UninstallWithoutBackup(srv.ID, address); err == nil || err.Error() != "адрес VPS не совпадает, очистка отменена" {
+			t.Fatalf("confirmation %q: %v", address, err)
+		}
+	}
+}
+
 func TestPointIntegrity(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PEREPRAVA_KEY_FILE", filepath.Join(dir, "secret.key"))

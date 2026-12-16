@@ -1346,10 +1346,30 @@ func (a *App) Uninstall(id string) error {
 	return a.protectedRemove(id, "cleanup")
 }
 
+// UninstallWithoutBackup is deliberately separate from every protected path.
+func (a *App) UninstallWithoutBackup(id, confirmation string) error {
+	if !a.lifecycle.TryLock() {
+		return errors.New("дождитесь завершения операции с VPS")
+	}
+	defer a.lifecycle.Unlock()
+	srv, err := a.store.Get(id)
+	if err != nil {
+		return err
+	}
+	if srv.Host == "" || confirmation != srv.Host {
+		return errors.New("адрес VPS не совпадает, очистка отменена")
+	}
+	return a.removeInstallation(id)
+}
+
 func (a *App) protectedRemove(id, reason string) error {
 	if err := a.makePoint(id, reason); err != nil {
 		return fmt.Errorf("копия не проверена, удаление отменено: %w", err)
 	}
+	return a.removeInstallation(id)
+}
+
+func (a *App) removeInstallation(id string) error {
 	c, err := a.connect(id)
 	if err != nil {
 		return err

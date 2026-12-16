@@ -9,8 +9,10 @@ window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
 Health:()=>({installed:true,problems:[],warnings:[]}),
-ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22}],
-Status:id=>({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
+ClientState:()=>({running:false,saved:{link:'vless://fixture',tun:true,directSites:['example.org']}}),
+ClientConnect:r=>{window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
+ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22},{id:'offline',name:'Offline',host:'192.0.2.99'}].filter(s=>s.id!==window.removed),
+Status:id=>id==='offline'?Promise.reject(Error('SSH unavailable')):({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
 ExitLink:()=> 'vless://fixture',CheckReach:()=>{throw Error('SSH')},ListExits:()=>({exits:[{name:'nl',address:'b',port:443}]}),
 CheckExits:()=>[{name:'nl',ok:true}],CheckSNI:(id,domain)=>({domain,verdict:'ok',checks:[],details:{tcp_ms:domain==='c.test'?5:15}}),
 Reserve:(id,action,params)=>{(window.calls??=[]).push([action,...params]);return {names:action==='enable'?params:[],links:action==='follow'?['nl']:[],history:[{event:'switch',old:'old',new:'new',at:10}]}},
@@ -22,6 +24,12 @@ await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
 const click=t=>p.getByText(t,{exact:true}).first().click();
 await p.setViewportSize({width:860,height:650});
 await p.locator('.server-card').first().waitFor();
+await click('Быстрое подключение');
+assert.deepEqual(await p.evaluate(()=>window.quick),{link:'vless://fixture',tun:true,directSites:['example.org']});
+await p.locator('.server-item').filter({hasText:'Offline'}).click();
+await p.getByText(/SSH unavailable/).first().waitFor();
+await click('Убрать из списка');await click('Убрать');
+await p.waitForFunction(()=>window.removed==='offline');
 if(process.env.PP_SHOTS)await p.screenshot({path:process.env.PP_SHOTS+'/home.png'});
 await click('Копии');await click('Создать копию');await click('Восстановить…');await click('Отмена');
 assert.equal(await p.evaluate(()=>window.restore),undefined);
@@ -49,5 +57,11 @@ await click('Изменить роль…');await p.getByPlaceholder('example.co
 await p.getByRole('button',{name:'Проверить',exact:true}).last().click();
 await click('Установить');await click('Снять старую роль и установить новую');
 await p.waitForFunction(()=>window.role);assert.deepEqual((await p.evaluate(()=>window.role)).slice(0,4),['a','bridge','simple','valid.test']);
-assert.deepEqual(errors,[]);console.log('PASS reserve, links, history, cleanup cancel, change role');
+await open();await click('Очистить VPS…');await click('Без резервной копии');
+const address=p.getByLabel('Подтвердите адрес VPS');
+await address.fill('wrong');assert.ok(await p.getByText('Очистить без копии',{exact:true}).isDisabled());
+await address.fill('192.0.2.10');await click('Очистить без копии');
+await p.waitForFunction(()=>window.erase);
+assert.deepEqual(await p.evaluate(()=>window.erase),['a','192.0.2.10']);
+assert.deepEqual(errors,[]);console.log('PASS quick connect, offline removal, reserve, links, history, cleanup, change role');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1})

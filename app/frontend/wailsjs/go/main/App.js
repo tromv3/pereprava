@@ -246,6 +246,10 @@ export function Uninstall(arg1) {
   return window['go']['main']['App']['Uninstall'](arg1);
 }
 
+export function UninstallWithoutBackup(arg1, arg2) {
+  return window['go']['main']['App']['UninstallWithoutBackup'](arg1, arg2);
+}
+
 export function UpdateExitSNI(arg1, arg2, arg3) {
   return window['go']['main']['App']['UpdateExitSNI'](arg1, arg2, arg3);
 }

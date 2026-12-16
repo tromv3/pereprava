@@ -108,11 +108,16 @@ public final class PerepravaVpnService extends VpnService {
         PendingIntent open = PendingIntent.getActivity(this, 2, new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PerepravaVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this, CHANNEL).setContentTitle("Переправа")
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentTitle(active == null ? "Переправа · VPN" : "Переправа · Туннель открыт")
             .setContentIntent(open).setOnlyAlertOnce(true).setContentText(text)
             .setStyle(new Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).setOngoing(true).build();
+            .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).setOngoing(true);
+        if (android.os.Build.VERSION.SDK_INT >= 31)
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        return builder.build();
     }
 
     private void updateStatus(String text) {

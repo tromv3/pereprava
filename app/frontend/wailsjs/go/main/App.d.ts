@@ -125,6 +125,8 @@ export function TrustServer(arg1:string,arg2:string):Promise<void>;
 
 export function Uninstall(arg1:string):Promise<void>;
 
+export function UninstallWithoutBackup(arg1:string,arg2:string):Promise<void>;
+
 export function UpdateExitSNI(arg1:string,arg2:string,arg3:string):Promise<any>;
 
 export function UpdateGeodata(arg1:string):Promise<void>;

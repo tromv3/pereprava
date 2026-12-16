@@ -1,7 +1,7 @@
 import './style.css';
 import {reservePanel} from './reserve';
 import {
-  InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole, RecoveryPoints, CreatePoint, RestorePoint,
+  InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole, RecoveryPoints, CreatePoint, RestorePoint, UninstallWithoutBackup,
   AddDirect, AddExit, AddUser, AllowBridgeOnExit, BackupServer, ChooseBackupOpen, ChooseBackupSave, AutoExit, ChangeBuiltin, CheckExits, CheckReach, CheckSNI, DeleteServer, ExitLink, Health, Install, ListBuiltin, ListExits,
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
@@ -388,11 +388,28 @@ function serverCards(){
 }
 function renderEmpty(){
   const cs=state.client||{};
+  const saved=cs.saved;
+  const quick=!cs.running&&saved?.link;
+  const problem=h('div',{role:'status'});
+  const resume=async e=>{
+    const btn=e.currentTarget;
+    btn.disabled=true;btn.textContent='Подключаюсь…';
+    try{
+      await ClientConnect({...saved});
+      await refreshClient();
+      if(state.view==='empty')renderEmpty();
+    }catch(err){
+      problem.replaceChildren(h('p',{class:'error'},msg(err)));
+      btn.disabled=false;btn.textContent='Быстрое подключение';
+    }
+  };
   render([h('h2',{},'Обзор'),h('p',{class:'subtitle'},'Этот компьютер и ваши серверы'),
     h('div',{class:'connection-summary'},icon('client'),h('div',{},
       h('strong',{},cs.running?'Подключено':'Нет подключения'),
-      h('small',{},cs.running?(cs.name||cs.host):'VPN на этом компьютере выключен')),
-      h('button',{class:'primary',onclick:openClient},cs.running?'Управление':'Подключиться')),
+      h('small',{},cs.running?(cs.name||cs.host):quick?
+        [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
+      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running?'Управление':quick?'Быстрое подключение':'Подключиться')),
+    problem,
     h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
     state.servers.length?serverCards():h('p',{class:'subtitle'},'Добавьте VPS для управления по SSH. Для подключения по ссылке сервер добавлять не нужно.')]);
@@ -573,7 +590,9 @@ async function openServer(id, updateHost = false) {
   render([
     h('div', { class: 'row', style: 'justify-content: space-between' },
       h('h2', { style: 'margin:0;font-size:20px' }, server.name),
-      h('button', { onclick: () => openServer(id) }, 'Обновить')),
+      h('div',{class:'row'},h('button', { onclick: () => openServer(id) }, 'Обновить'),
+        h('button',{onclick:()=>openForm(server)},'Изменить SSH'),
+        h('button',{class:'danger',onclick:()=>removeServer(server)},'Убрать из списка'))),
     h('p', { class: 'subtitle' }, `${server.user ? server.user+'@' : ''}${server.host}:${server.port||22}`),
     operationRow(id),
     body,
@@ -946,10 +965,6 @@ function renderServerBody(body, server, st, updateHost = false) {
   add('Копии',()=>[pointPanel(server),st.installed&&st.mode!=='exit'&&portablePanel(server,st),
     st.installed&&st.mode!=='exit'&&migratePanel(server,st)]);
   if(st.installed)add('Обслуживание',()=>maintenancePanel(server,st));
-  add('Настройки',()=>h('div',{class:'panel'},h('h3',{},'Доступ по SSH'),
-    h('p',{},server.user+'@'+server.host+':'+server.port),
-    h('div',{class:'row'},h('button',{onclick:()=>openForm(server)},'Изменить доступ'),
-      h('button',{class:'danger',onclick:()=>removeServer(server)},'Убрать из списка'))));
   select(updateHost?'Подписки':sessionStorage.getItem(key));
   const hs = state.health[server.id];
   if (!hs || Date.now() - hs.at > 5 * 60 * 1000) checkHealth(server.id);
@@ -1066,10 +1081,18 @@ function maintenancePanel(server, st) {
     const lost = st.mode === 'exit'
       ? 'Мост, который ходит через этот выход, потеряет его.'
       : 'Все выданные ссылки перестанут работать, пользователи и выходы будут удалены.';
-    const ok = await confirmDialog('Очистить VPS «'+server.name+'»?',
-      `${server.host}. ${cleanupWarning} ${lost}`, 'Удалить настройку и подписки');
-    if (!ok) return;
-    run(uninstallBtn, () => Uninstall(server.id), () => viewing(server.id) && openServer(server.id));
+    const choice=await modal(close=>{
+      const input=h('input',{placeholder:server.host,autocomplete:'off','aria-label':'Подтвердите адрес VPS'});
+      const erase=h('button',{class:'danger',disabled:true,onclick:()=>close(input.value)},'Очистить без копии');
+      input.oninput=()=>{erase.disabled=input.value!==server.host;};
+      return [h('h3',{},'Очистить VPS «'+server.name+'»?'),
+        h('p',{},server.host+' · '+lost+' Удалятся настройки Переправы, резерв SNI и подписки панели. Карточка SSH и старые копии останутся.'),
+        h('p',{},'По умолчанию сначала создаётся и проверяется зашифрованная копия. Если это не удалось, очистка отменяется.'),
+        h('details',{},h('summary',{},'Без резервной копии'),h('p',{class:'warn'},'Последние изменения будут потеряны. Для подтверждения введите '+server.host),input,erase),
+        h('div',{class:'modal-actions'},h('button',{onclick:()=>close(null)},'Отмена'),h('button',{class:'primary',onclick:()=>close(true)},'Создать копию и очистить'))];
+    });
+    if(!choice)return;
+    run(uninstallBtn,()=>choice===true?Uninstall(server.id):UninstallWithoutBackup(server.id,choice),()=>viewing(server.id)&&openServer(server.id));
   });
   const xrayBtn = h('button', {}, 'Обновить Xray');
   const xrayInfo = h('p', { class: 'hint', style: 'margin-bottom:8px' });
@@ -1579,7 +1602,7 @@ const MODE_HINTS = {
   exit: 'Сервер за рубежом, через который мост выпускает трафик. Порт для подключений будет открыт только для адреса моста.',
 };
 
-const cleanupWarning = 'Сначала на ПК будет создана и проверена зашифрованная копия. Затем удалятся настройки Переправы, пользователи, выходы, резерв SNI и подписки PP1. Пакеты и прежний Xray могут остаться. Восстановление запускается из раздела «Копии».';
+const cleanupWarning = 'По умолчанию на ПК будет создана и проверена зашифрованная копия. Затем удалятся настройки Переправы, пользователи, выходы, резерв SNI и подписки PP1. Пакеты и прежний Xray могут остаться. Восстановление запускается из раздела «Копии».';
 function installPanel(server, st, changing=false) {
   let chosen = null;
   const allowed = Object.keys(MODE_NAMES).filter((m) => st.capabilities?.[m] && (!changing || m!==st.mode));
