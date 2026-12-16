@@ -60,6 +60,17 @@ def main():
         ex.reserve_local_tick(state)
         assert ex.current_sni(ex.reserve_local()[2]) == "third.example"
         print("Real Xray: reserve switch and rollback configurations passed")
+        ex.STATE = str(Path(temp) / "pereprava.state")
+        ex.PP_ROOT = str(Path(temp) / "no-pp")
+        Path(ex.STATE).write_text("role=simple\n")
+        Path(ex.RESERVE).unlink()
+        expected = ex.load(ex.BASE)
+        snapshot = ex.recovery_export()
+        Path(ex.BASE).unlink()
+        Path(ex.EXITS).unlink()
+        ex.recovery_apply(snapshot)
+        assert ex.load(ex.BASE) == expected
+        print("Real Xray: offline configuration recovery passed")
         print(version)
         print("Real Xray: binding, reset and SNI configuration checks passed (offline)")
 

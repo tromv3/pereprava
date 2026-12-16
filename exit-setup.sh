@@ -108,6 +108,7 @@ check_foreign_xray
 check_port
 remember_before
 state_set role exit
+state_set bridge_ip "$BRIDGE_IP"
 state_set port "$PORT"
 
 apt-get update -q

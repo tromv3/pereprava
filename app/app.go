@@ -72,10 +72,11 @@ type conn struct {
 
 // App — методы, доступные интерфейсу.
 type App struct {
-	ctx   context.Context
-	store *store.Store
-	mu    sync.Mutex
-	conns map[string]*conn
+	lifecycle sync.Mutex
+	ctx       context.Context
+	store     *store.Store
+	mu        sync.Mutex
+	conns     map[string]*conn
 
 	latestMu sync.Mutex
 	latest   string
@@ -143,6 +144,10 @@ func (a *App) ListServers() ([]ServerView, error) {
 
 // SaveServer добавляет или изменяет сервер.
 func (a *App) SaveServer(in ServerInput) (ServerView, error) {
+	if !a.lifecycle.TryLock() {
+		return ServerView{}, errors.New("дождитесь завершения операции с VPS")
+	}
+	defer a.lifecycle.Unlock()
 	in.Host, in.User = strings.TrimSpace(in.Host), strings.TrimSpace(in.User)
 	in.ClientHost = strings.TrimSpace(in.ClientHost)
 	if in.ClientHost != "" && !validClientHost(in.ClientHost) {
@@ -206,6 +211,10 @@ func (a *App) SaveServer(in ServerInput) (ServerView, error) {
 
 // DeleteServer убирает сервер из приложения. На VPS ничего не меняется.
 func (a *App) DeleteServer(id string) error {
+	if !a.lifecycle.TryLock() {
+		return errors.New("дождитесь завершения операции с VPS")
+	}
+	defer a.lifecycle.Unlock()
 	a.dropConn(id)
 	return a.store.Delete(id)
 }
@@ -1281,6 +1290,10 @@ func parsePoll(out string) pollState {
 
 // ChangeRole validates the requested setup before removing the old installation.
 func (a *App) ChangeRole(id, previous, mode, sni, bridgeIP, country string, port int) error {
+	if !a.lifecycle.TryLock() {
+		return errors.New("дождитесь завершения операции с VPS")
+	}
+	defer a.lifecycle.Unlock()
 	if !reDomain.MatchString(sni) || strings.ContainsAny(sni, ":/") {
 		return errors.New("проверьте домен до смены роли")
 	}
@@ -1315,7 +1328,7 @@ func (a *App) ChangeRole(id, previous, mode, sni, bridgeIP, country string, port
 	if rep["verdict"] != "ok" && rep["verdict"] != "warn" {
 		return errors.New("SNI не прошёл проверку, прежняя роль сохранена")
 	}
-	if err := a.Uninstall(id); err != nil {
+	if err := a.protectedRemove(id, "role"); err != nil {
 		return err
 	}
 	if err := a.Install(id, mode, sni, bridgeIP, country, port); err != nil {
@@ -1326,6 +1339,17 @@ func (a *App) ChangeRole(id, previous, mode, sni, bridgeIP, country string, port
 
 // Uninstall снимает установку по сохранённому состоянию.
 func (a *App) Uninstall(id string) error {
+	if !a.lifecycle.TryLock() {
+		return errors.New("дождитесь завершения операции с VPS")
+	}
+	defer a.lifecycle.Unlock()
+	return a.protectedRemove(id, "cleanup")
+}
+
+func (a *App) protectedRemove(id, reason string) error {
+	if err := a.makePoint(id, reason); err != nil {
+		return fmt.Errorf("копия не проверена, удаление отменено: %w", err)
+	}
 	c, err := a.connect(id)
 	if err != nil {
 		return err

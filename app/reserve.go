@@ -79,10 +79,6 @@ func (a *App) Reserve(id, action string, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	binary, err := subscriptionBinary(machine)
-	if err != nil {
-		return nil, err
-	}
 	info, err := a.SubscriptionPanel(sourceID, "status", "")
 	if err != nil {
 		return nil, err
@@ -103,11 +99,11 @@ func (a *App) Reserve(id, action string, args []string) (any, error) {
 	if !strings.HasPrefix(source, "https://") || !strings.Contains(source, "#pp1=") || strings.ContainsAny(source, "\r\n") {
 		return nil, errors.New("выпустите подписку выходной ноды")
 	}
-	if err = c.client.Upload(a.ctx, c.dir+"/reserve-fetch", binary, "700"); err != nil {
+	if err = a.installReserveFetcher(c, machine); err != nil {
 		return nil, err
 	}
 	// A passwordless sudo rule can leave the sudo password on stdin. Only pass the last line.
-	cmd := "install -d -m 700 /opt/pereprava-sni && install -m 700 " + remote.Quote(c.dir+"/reserve-fetch") + " /opt/pereprava-sni/pp-sub.new && mv -f /opt/pereprava-sni/pp-sub.new /opt/pereprava-sni/pp-sub && tail -n 1 | /usr/bin/python3 /usr/local/bin/exitctl sni reserve follow " + remote.Quote(name) + " --json"
+	cmd := "tail -n 1 | /usr/bin/python3 /usr/local/bin/exitctl sni reserve follow " + remote.Quote(name) + " --json"
 	r, err := c.client.RunPrivate(a.ctx, cmd, source+"\n")
 	if err != nil {
 		return nil, err
@@ -117,6 +113,25 @@ func (a *App) Reserve(id, action string, args []string) (any, error) {
 		return nil, errors.New("не удалось привязать выход. Проверьте доступность PP1 с моста и совпадение адреса, порта, UUID и ключей")
 	}
 	return status, nil
+}
+
+func (a *App) installReserveFetcher(c *conn, machine string) error {
+	binary, err := subscriptionBinary(machine)
+	if err != nil {
+		return err
+	}
+	if err = c.client.Upload(a.ctx, c.dir+"/reserve-fetch", binary, "700"); err != nil {
+		return err
+	}
+	cmd := "install -d -m 700 /opt/pereprava-sni && install -m 700 " + remote.Quote(c.dir+"/reserve-fetch") + " /opt/pereprava-sni/pp-sub.new && mv -f /opt/pereprava-sni/pp-sub.new /opt/pereprava-sni/pp-sub"
+	r, err := c.client.Run(a.ctx, cmd, true, nil)
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return commandError(r)
+	}
+	return nil
 }
 
 func matchesReserveExit(data any, name, host string, port int) bool {

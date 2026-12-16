@@ -2851,6 +2851,116 @@ def cmd_reach(a):
 MIGRATE_VERSION = 1
 
 
+def recovery_export():
+    """Only application data. No executable files, system passwords or host certificates."""
+    role = next((v[5:] for v in state_lines() if v.startswith("role=")), "")
+    if role not in ("simple", "bridge", "exit"):
+        die("нет состояния установки")
+    base = load(BASE, {})
+    closed = load(EXIT_CONF) if role == "exit" else {}
+    marker = load(BASE + ".dual-interface", {})
+    if marker.get("trial"):
+        die("завершите пробное переключение сетевого интерфейса")
+    if role != "exit" and bool(base.get("routing", {}).get("balancers")) != (role == "bridge"):
+        die("роль не совпадает с конфигурацией")
+    if role == "exit" and not real_exit_conf():
+        die("не найден конфиг выхода")
+    inbound = inbound_in(base) if base else closed["inbounds"][0]
+    port = int(inbound["port"])
+    rs = inbound["streamSettings"]["realitySettings"]
+    if not rs.get("privateKey") or not current_sni(rs):
+        die("неполная конфигурация Reality")
+    bridges = []
+    if role == "exit":
+        for line in state_lines():
+            match = re.fullmatch(rf"(?:bridge_ip=([0-9.]+)|ufw=from ([0-9.]+) to any port {port} proto tcp)", line)
+            if match:
+                ip = str(ipaddress.IPv4Address(match[1] or match[2]))
+                if ip not in bridges:
+                    bridges.append(ip)
+        if not bridges:
+            die("не удалось определить адрес моста из состояния выхода")
+    payload = dict(version=1, role=role, port=port, sni=current_sni(rs), bridges=bridges,
+                   opened=role == "exit" and bool(base), base=base, exit=closed,
+                   exits=load(EXITS, {"outbounds": []}), users=load(USERS_META, {}),
+                   reserve=load(RESERVE, {}), binding=marker, saved={}, feeds=[])
+    if role == "exit" and not base:
+        for name in ("00_base.json", "20_exits.json"):
+            path = os.path.join(CLOSED_DIR, name)
+            if os.path.isfile(path):
+                payload["saved"][name] = load(path)
+    private = PP_ROOT + "/private"
+    if os.path.isfile(private + "/config.json"):
+        cfg = load(private + "/config.json")
+        payload["pp"] = {key: cfg[key] for key in ("host", "domain", "port", "base", "firewall")}
+        for name in os.listdir(private):
+            if name.endswith(".state"):
+                feed = load(os.path.join(private, name))
+                if not feed.get("Account") or not feed.get("Source"):
+                    die("неполное состояние PP1")
+                payload["feeds"].append(feed)
+    return payload
+
+
+def recovery_apply(data, feeds=False):
+    if data["version"] != 1 or "role=" + data["role"] not in state_lines():
+        die("роль не совпадает с копией")
+    if feeds:
+        private = PP_ROOT + "/private"
+        cfg = load(private + "/config.json")
+        if any(cfg[key] != data["pp"][key] for key in ("base", "host")):
+            die("изменился адрес PP1")
+        for feed in data["feeds"]:
+            name = hashlib.sha256(feed["Account"].encode()).hexdigest() + ".state"
+            path = os.path.join(private, name)
+            if os.path.exists(path):
+                die("подписка уже существует")
+            save(path, feed)
+        return
+    if data["role"] == "exit":
+        if data["opened"]:
+            save(EXIT_CONF, data["exit"])
+        else:
+            apply(data["exit"], None, EXIT_CONF)
+        for ip in data["bridges"][1:]:
+            exit_allow(ip)
+        for name in ("00_base.json", "20_exits.json"):
+            if name in data["saved"]:
+                os.makedirs(CLOSED_DIR, exist_ok=True)
+                path = os.path.join(CLOSED_DIR, name)
+                save(path, data["saved"][name])
+                os.chmod(path, 0o644)
+    if data["base"]:
+        apply(data["base"], data["exits"])
+        if data.get("binding"):
+            save(BASE + ".dual-interface", data["binding"])
+    if data["users"]:
+        save_meta(data["users"])
+        ensure_cron()
+    reserve = data["reserve"]
+    if reserve:
+        save(RESERVE, reserve)
+        if reserve.get("names") or reserve.get("links") or reserve.get("pending"):
+            reserve_timer(True)
+
+
+def recovery_command(action):
+    if action not in ("export", "apply", "feeds"):
+        die("неизвестное действие")
+    with contextlib.ExitStack() as stack:
+        lock = PP_ROOT + "/private/lock"
+        if action != "apply" and os.path.isdir(os.path.dirname(lock)):
+            import fcntl
+            fcntl.flock(stack.enter_context(open(lock, "a")), fcntl.LOCK_EX)
+        stack.enter_context(state_lock())
+        if action == "export":
+            print(json.dumps(recovery_export(), ensure_ascii=False, indent=1))
+        else:
+            with contextlib.redirect_stdout(sys.stderr):
+                recovery_apply(json.load(sys.stdin), action == "feeds")
+            print('{"ok":true}')
+
+
 def migrate_export():
     """Всё, что нужно перенести на другой мост. Содержит секреты: выводится только в stdout."""
     base, ex = load(BASE), load(EXITS, {"outbounds": []})
@@ -3000,6 +3110,8 @@ def dispatch(a):
         print(__doc__.strip())
         return
     c = a[0]
+    if c == "recovery" and len(a) == 2:
+        return recovery_command(a[1])
     if c == "list":
         cmd_list("--json" in a[1:])
     elif c == "add" and len(a) in (2, 3):

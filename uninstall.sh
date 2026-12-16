@@ -63,6 +63,7 @@ systemctl disable --now xray >/dev/null
 rm -f /etc/systemd/system/xray.service.d/99-confdir.conf
 for dir in /usr/local/etc/xray/conf.d /usr/local/etc/xray/conf.d.closed; do
   rm -f "$dir"/{00_base,20_exits}.json{,.bak}
+  rm -f "$dir/00_base.json.dual-interface"
   rmdir "$dir" 2>/dev/null || true
 done
 rm -f /usr/local/etc/xray/exitctl-users.json{,.lock} /usr/local/etc/xray/config.json.bak
