@@ -18,6 +18,33 @@ timer = ex.reserve_timer
 names = ["first.example", "second.example", "third.example"]
 
 
+class Monitor(unittest.TestCase):
+    def test_metrics_and_alerts(self):
+        st = dict(installed=True, mode="exit", xray={"active": False}, egress={},
+                  capabilities={"exit": True}, sni=names[0], memory=dict(total=100, available=10),
+                  disk=dict(total=100, free=3))
+        state = dict(names=names, pending=True, links={"nl": "private-token"})
+        with patch.object(ex, "status_report", return_value=st), \
+                patch.object(ex, "cpu_sample", side_effect=[(100, 50), (200, 80)]), \
+                patch.object(ex, "load", return_value=state), \
+                patch.object(ex, "run_text", return_value="inactive"), \
+                patch.object(ex, "cert_report", side_effect=lambda n: dict(ok=n != names[2], days_left=100)):
+            report = ex.health_report()
+        self.assertEqual(report["metrics"], dict(cpu=70, ram=90, disk=97))
+        self.assertEqual(len(report["problems"]), 2)
+        self.assertEqual(len(report["warnings"]), 4)
+        self.assertEqual(report["reserve"]["linked"], 1)
+        self.assertFalse(report["reserve"]["candidates"][1]["ok"])
+        self.assertNotIn("private-token", json.dumps(report))
+
+    def test_missing_counters(self):
+        self.assertIsNone(ex.used_percent(0, 0))
+        with patch.object(ex, "read_file", return_value=None):
+            self.assertIsNone(ex.cpu_sample())
+        with patch.object(ex, "read_file", return_value="cpu 1 2 3 4 5 6 7 8 9 10"):
+            self.assertEqual(ex.cpu_sample(), (36, 9))
+
+
 class Reserve(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

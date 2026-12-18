@@ -478,7 +478,48 @@ func (a *App) InterfaceReset(id string) error {
 
 // Health возвращает проблемы сервера (exitctl health): интерфейс проверяет все серверы по таймеру.
 // python3 здесь не ставится: если его нет, сервер ещё не настраивали, и проверять нечего.
-func (a *App) Health(id string) (any, error) { return a.tool(id, false, "health", "--json") }
+func (a *App) Health(id string) (any, error) {
+	s, err := a.store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.Fingerprint == "" {
+		return nil, errors.New("UNKNOWN_HOST:")
+	}
+	cfg, err := remoteConfig(s)
+	if err != nil {
+		return nil, errors.New("проверьте сохранённые данные входа")
+	}
+	// A fresh connection measures reachability independently of cached admin sessions.
+	c, err := remote.Dial(cfg)
+	if err != nil {
+		return nil, hostError(err)
+	}
+	defer c.Close()
+	script, err := bundle.Read("exitctl")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, c.Close)
+	defer stop()
+	// NOPASSWD sudo can leave an unused password line on stdin. Only execute
+	// the exact bundle bytes, verified before interpretation.
+	reader := fmt.Sprintf("import sys,hashlib; b=sys.stdin.buffer.read()[-%d:]; hashlib.sha256(b).hexdigest()=='%x' or sys.exit(2); exec(compile(b,'exitctl','exec'))", len(script), sha256.Sum256(script))
+	result, err := c.RunPrivate(ctx, "python3 -c "+remote.Quote(reader)+" health --json", string(script))
+	return monitorReport(result, err, c.ConnectMS), nil
+}
+
+func monitorReport(result remote.Result, runErr error, ms int64) map[string]any {
+	var report map[string]any
+	// exitctl returns 1 for a valid report containing critical alerts.
+	if runErr != nil || result.Code > 1 || json.Unmarshal([]byte(result.Stdout), &report) != nil || report["installed"] == nil || report["problems"] == nil || report["warnings"] == nil {
+		report = map[string]any{"unreadable": true, "problems": []string{"SSH доступен, но нет отчёта. Проверьте Python 3, права sudo и время выполнения проверки."}, "warnings": []string{}}
+	}
+	report["ms"] = ms
+	return report
+}
 
 // UpdateTool ставит на сервер exitctl из приложения: для тех, кто пользуется им в консоли сервера.
 func (a *App) UpdateTool(id string) error {

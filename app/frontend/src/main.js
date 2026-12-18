@@ -228,6 +228,7 @@ async function withHost(id, action) {
         'Доверять', h('p', { class: 'mono' }, `${keyType}\n${fp}`));
       if (!ok) throw new Error('Подключение отменено: ключ сервера не подтверждён.');
       await TrustServer(id, fp);
+      delete state.health[id];
       await refreshServers();
       return action();
     }
@@ -258,17 +259,117 @@ function formatUptime(s) {
   return d ? `${d} д ${hh} ч` : `${hh} ч ${m} мин`;
 }
 
-// --- Наблюдение: exitctl health на всех серверах при запуске и каждые 15 минут, пока открыто приложение.
-const HEALTH_EVERY_MS = 15 * 60 * 1000;
+const HEALTH_EVERY_MS = 5 * 60 * 1000;
 const HEALTH_TITLES = { ok: 'проблем нет', warn: 'есть предупреждения', fail: 'есть проблемы', none: 'не настроен', unknown: 'не проверен' };
 const timeStr = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
+const checking = new Set();
+const historyKey = id => 'vps-checks.' + id;
+const stamp = t => new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+const latency = ms => Number.isFinite(ms) ? ms+' мс' : '—';
+
+function readSamples(id) {
+  try {
+    const rows = JSON.parse(localStorage.getItem(historyKey(id)) || '[]');
+    return rows.filter(r => r && r.t >= Date.now()-7*86400000 && r.t <= Date.now() && Object.hasOwn(HEALTH_TITLES,r.level));
+  } catch { return []; }
+}
+
+function recordSample(id, report) {
+  if (report.level === 'unknown') return;
+  const causes = [];
+  if (report.ms == null) causes.push('SSH');
+  if (report.unreadable) causes.push('отчёт');
+  if (report.installed && !report.xray) causes.push('Xray');
+  if (report.exits?.some(x=>!x.ok)) causes.push('выходы');
+  if (report.sni?.ok === false || report.reserve?.timer === false || report.reserve?.candidates?.some(x=>!x.ok)
+      || [...report.problems,...report.warnings].some(t=>t.includes('SNI'))) causes.push('SNI');
+  for (const [k,v] of Object.entries(report.metrics || {})) if(v>=90) causes.push(k.toUpperCase());
+  if (!causes.length && ['warn','fail'].includes(report.level)) causes.push('конфигурация или сеть');
+  const rows = readSamples(id);
+  rows.push({t:Date.now(),level:report.level,ms:report.ms??null,reason:causes.join(', ')});
+  try { localStorage.setItem(historyKey(id),JSON.stringify(rows.slice(-2200))); }
+  catch { report.storageError = true; }
+}
+
+function forgetSamples(id) {
+  delete state.health[id];
+  try { localStorage.removeItem(historyKey(id)); } catch {}
+}
+
+function historyPanel(id) {
+  const rows = readSamples(id);
+  if (!rows.length) return h('small',{},'История появится после проверки.');
+  const up = rows.filter(r=>Number.isFinite(r.ms)).length;
+  const events = rows.filter((r,i)=>i===0 ? r.reason : r.level!==rows[i-1].level || r.reason!==rows[i-1].reason);
+  const describe = r => [stamp(r.t), HEALTH_TITLES[r.level], r.reason, latency(r.ms)].filter(Boolean).join(' · ');
+  return h('section',{class:'monitor-history'},
+    h('strong',{},'Успешные входы по SSH · '+up+' из '+rows.length+' ('+Math.round(1000*up/rows.length)/10+'%)'),
+    h('div',{class:'monitor-strip'},rows.slice(-60).map(r=>h('span',{class:'dot-'+r.level,title:describe(r)}))),
+    h('small',{},'До 60 последних проверок, новые справа. Статистика за 7 дней, только пока клиент открыт.'),
+    events.length>0 && h('details',{},h('summary',{},'Сбои и изменения статуса · '+events.length),
+      events.length>50 && h('small',{},'Показаны последние 50 изменений'),
+      events.slice(-50).reverse().map(r=>h('div',{},describe(r)))));
+}
+
+function monitorBody(id) {
+  const r = state.health[id], busy=checking.has(id);
+  const line = (name,value)=>h('div',{class:'monitor-line'},h('span',{},name),h('strong',{},value));
+  const box=h('div',{class:'monitor-body','data-monitor':id},
+    h('div',{class:'monitor-line'},h('span',{},h('span',{class:'dot dot-'+(r?.level||'unknown')}),
+      r ? HEALTH_TITLES[r.level]+' · '+stamp(r.at) : 'Нет данных'),
+      h('button',{disabled:busy,onclick:()=>checkHealth(id)},busy?'Проверяем…':'Проверить сейчас')));
+  if(r) {
+    for(const text of [...r.problems,...r.warnings]) box.append(h('div',{class:'notice'+(r.level==='fail'?' notice-bad':'')},text));
+    if(r.ms!=null) box.append(line('ПК → VPS · TCP до SSH',latency(r.ms)));
+    if(r.metrics) box.append(h('div',{class:'monitor-metrics'},
+      [['cpu','Процессор'],['ram','Память'],['disk','Диск /']].map(([key,title])=>{
+        const v=r.metrics[key];
+        return h('div',{},h('small',{},title),h('strong',{},v==null?'—':v+'%'),
+          v!=null && h('meter',{min:0,max:100,low:90,high:97,optimum:0,value:v,'aria-label':title}));
+      })));
+    if(r.installed) {
+      box.append(line('Xray',r.xray?'Работает':'Остановлен'),h('small',{},r.version||''),
+        line('Активный SNI',r.active||'—'));
+      if(r.sni) box.append(line('TLS',r.sni.ok ? (r.sni.days_left==null?'Нет срока':'Сертификат · '+r.sni.days_left+' дн.'):'Ошибка'));
+      const reserve=r.reserve;
+      box.append(line('Резерв SNI',!reserve?'Не настроен':reserve.error?'Нет данных':reserve.timer?'Таймер работает':'Таймер выключен'));
+      if(reserve?.linked) box.append(line('Связанные выходы PP1',String(reserve.linked)));
+      for(const c of reserve?.candidates||[]) box.append(line(c.name,c.ok?'TLS · '+c.days+' дн.':'Ошибка TLS'));
+      if(r.exits?.length) {
+        box.append(h('b',{},'Мост → выходы · TCP'));
+        for(const x of r.exits) box.append(line(x.name,x.ok?latency(x.ms):'Нет связи'));
+      }
+    }
+    if(r.storageError) box.append(h('small',{},'Не удалось сохранить историю.'));
+  }
+  box.append(historyPanel(id));
+  return box;
+}
+
+function openMonitor(id) {
+  return modal(close=>{
+    const pick=h('select',{'aria-label':'Сервер мониторинга'},state.servers.map(s=>h('option',{value:s.id},s.name+' · '+s.host)));
+    pick.value=id;
+    const content=h('div',{},monitorBody(id));
+    pick.onchange=()=>{
+      content.replaceChildren(monitorBody(pick.value));
+      if(!state.health[pick.value]) checkHealth(pick.value);
+    };
+    if(!state.health[id]) queueMicrotask(()=>checkHealth(id));
+    return [h('div',{class:'page-title'},h('h3',{},'Мониторинг VPS'),h('button',{onclick:()=>close()},'Закрыть')),pick,content];
+  });
+}
+
 async function checkHealth(id) {
+  const target=state.servers.find(s=>s.id===id);
+  if (!target || checking.has(id)) return;
+  checking.add(id);
+  document.querySelectorAll('[data-monitor]').forEach(el=>{if(el.dataset.monitor===id) el.replaceWith(monitorBody(id));});
   let entry;
   try {
     const rep = await Health(id);
-    entry = !rep.installed ? { level: 'none', problems: [], warnings: [] }
-      : { level: rep.problems.length ? 'fail' : rep.warnings.length ? 'warn' : 'ok', problems: rep.problems, warnings: rep.warnings };
+    entry = { ...rep, level:rep.problems.length?'fail':rep.warnings.length?'warn':rep.installed?'ok':'none' };
   } catch (e) {
     const m = msg(e);
     // Ключ сервера подтверждает только пользователь: фоновая проверка диалогов не показывает.
@@ -276,9 +377,13 @@ async function checkHealth(id) {
       ? { level: 'unknown', problems: [], warnings: ['ключ сервера ещё не подтверждён: откройте сервер, чтобы его проверять'] }
       : { level: 'fail', warnings: [], problems: [m.startsWith('HOST_KEY_CHANGED:')
         ? 'ключ сервера изменился, подключение остановлено: откройте сервер, чтобы узнать подробности'
-        : `не удалось связаться с сервером: ${m}`] };
+        : 'Не удалось подключиться по SSH. Проверьте сеть и данные входа в настройках сервера.'] };
   }
-  if (!state.servers.some((s) => s.id === id)) return;
+  checking.delete(id);
+  const current=state.servers.find(s=>s.id===id);
+  if (!current) return;
+  if(current.host!==target.host || current.port!==target.port || current.fingerprint!==target.fingerprint) return checkHealth(id);
+  recordSample(id,entry);
   state.health[id] = { ...entry, at: new Date() };
   updateHealthViews(id);
 }
@@ -288,7 +393,10 @@ async function checkAllHealth() {
   state.healthRunning = true;
   updateSide();
   try {
-    for (const s of [...state.servers]) await checkHealth(s.id);
+    const queue=[...state.servers];
+    await Promise.all(Array.from({length:3},async()=>{
+      while(queue.length) await checkHealth(queue.shift().id);
+    }));
   } finally {
     state.healthRunning = false;
     updateSide();
@@ -308,6 +416,7 @@ function updateSide() {
 }
 
 function updateHealthViews(id) {
+  document.querySelectorAll('[data-monitor]').forEach(el=>{if(el.dataset.monitor===id) el.replaceWith(monitorBody(id));});
   updateSide();
   if(state.view==='empty')document.querySelector('.server-cards')?.replaceWith(serverCards());
   document.querySelectorAll(`[data-health="${id}"]`).forEach((el) => el.replaceWith(healthNotice(id)));
@@ -315,7 +424,7 @@ function updateHealthViews(id) {
 
 function healthNotice(id) {
   const hs = state.health[id];
-  const box = h('div', { 'data-health': id });
+  const box = h('div', { 'data-health': id },h('button',{class:'link-btn',onclick:()=>openMonitor(id)},'Мониторинг VPS'));
   if (!hs || hs.level === 'none') return box;
   if (hs.level === 'ok') {
     box.append(h('p', { class: 'hint pass', style: 'margin:0 0 10px' }, `Наблюдение: проблем нет, проверено в ${timeStr(hs.at)}.`));
@@ -326,7 +435,7 @@ function healthNotice(id) {
   box.append(h('div', { class: `notice${hs.level === 'fail' ? ' notice-bad' : ''}` },
     h('b', {}, hs.level === 'fail' ? 'Проблемы на сервере' : 'Стоит проверить'),
     h('ul', { class: 'health-list' }, [...hs.problems, ...hs.warnings].map((t) => h('li', {}, t))),
-    h('small', {}, `Проверено в ${timeStr(hs.at)}. Приложение проверяет все серверы каждые 15 минут, пока оно открыто.`),
+    h('small', {}, `Проверено в ${timeStr(hs.at)}. Приложение проверяет все серверы каждые 5 минут, пока оно открыто.`),
     h('div', {}, again)));
   return box;
 }
@@ -386,7 +495,8 @@ function serverCards(){
     const level=state.health[s.id]?.level||'unknown';
     return h('button',{class:'server-card',onclick:()=>openServer(s.id)},
       h('strong',{},s.name),h('small',{},s.host),
-      h('span',{},h('span',{class:'dot dot-'+level}),HEALTH_TITLES[level]));
+      h('span',{},h('span',{class:'dot dot-'+level}),HEALTH_TITLES[level],
+        state.health[s.id]?.ms!=null && ' · '+latency(state.health[s.id].ms)));
   }));
 }
 function profilePanel(cs){
@@ -476,6 +586,7 @@ function renderEmpty(){
       h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch||pending?'Управление':quick?'Быстрое подключение':'Подключиться')),
     problem,state.profileProgress?h('p',{role:'status'},state.profileProgress):profilePanel(cs),
     !!state.servers.length&&h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
+      h('button',{class:'link-btn',onclick:()=>openMonitor(state.servers.find(s=>state.health[s.id]?.level==='fail')?.id||state.servers[0].id)},'Мониторинг'),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
     state.servers.length?serverCards():null]);
 }
@@ -580,6 +691,8 @@ function openForm(server) {
         passphrase: f.passphrase.value, sudoPassword: f.sudo.value,
       });
       await refreshServers();
+      if(server && (server.host!==saved.host || server.port!==saved.port)) forgetSamples(saved.id);
+      else delete state.health[saved.id];
       openServer(saved.id, !!server && (server.clientHost || server.host) !== (saved.clientHost || saved.host));
     } catch (e) {
       errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
@@ -677,6 +790,7 @@ async function removeServer(server) {
     `«${server.name}» и сохранённые пароли будут удалены из приложения. Автокопии привязаны к этой карточке и станут недоступны. На самом сервере ничего не изменится.`, 'Убрать');
   if (!ok) return;
   await DeleteServer(server.id);
+  forgetSamples(server.id);
   await refreshServers();
   goHome();
 }
@@ -1032,7 +1146,7 @@ function renderServerBody(body, server, st, updateHost = false) {
   if(st.installed)add('Обслуживание',()=>maintenancePanel(server,st));
   select(updateHost?'Подписки':sessionStorage.getItem(key));
   const hs = state.health[server.id];
-  if (!hs || Date.now() - hs.at > 5 * 60 * 1000) checkHealth(server.id);
+  if (!hs || Date.now() - hs.at > HEALTH_EVERY_MS) checkHealth(server.id);
 }
 
 function portablePanel(server,st){

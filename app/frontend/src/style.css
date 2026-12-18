@@ -187,6 +187,16 @@ td.actions button { margin: 3px 0 3px 6px; }
 .help ul { margin: 6px 0 0 20px; padding: 0; }
 .help li { margin: 3px 0; overflow-wrap: anywhere; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--line); }
+.monitor-body, .monitor-history { display:grid; gap:10px; margin-top:14px; overflow-wrap:anywhere; }
+.monitor-line { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.monitor-line strong { text-align:right; }
+.monitor-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:12px; background:var(--bg); border-radius:10px; }
+.monitor-metrics strong, .monitor-metrics meter { display:block; width:100%; }
+.monitor-body small { color:var(--muted); }
+.monitor-history { padding-top:12px; border-top:1px solid var(--line); font-size:13px; }
+.monitor-history summary { cursor:pointer; color:var(--accent); }
+.monitor-strip { display:flex; gap:2px; height:18px; }
+.monitor-strip span { flex:1; max-width:12px; border-radius:3px; }
 .dot-ok { background: var(--ok); }
 .dot-warn { background: var(--warn); }
 .dot-fail { background: var(--bad); }

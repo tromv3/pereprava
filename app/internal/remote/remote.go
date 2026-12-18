@@ -47,10 +47,11 @@ func (e *HostKeyChangedError) Error() string {
 
 // Client — открытое SSH-соединение.
 type Client struct {
-	cfg  Config
-	conn *ssh.Client
-	stop chan struct{}
-	once sync.Once
+	ConnectMS int64
+	cfg       Config
+	conn      *ssh.Client
+	stop      chan struct{}
+	once      sync.Once
 }
 
 // Result — итог выполнения команды.
@@ -117,7 +118,9 @@ func Dial(cfg Config) (*Client, error) {
 		},
 	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	start := time.Now()
 	tcp, err := net.DialTimeout("tcp", addr, 15*time.Second)
+	elapsed := time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("нет соединения с %s: %w", addr, err)
 	}
@@ -132,7 +135,7 @@ func Dial(cfg Config) (*Client, error) {
 	}
 	_ = tcp.SetDeadline(time.Time{})
 
-	cl := &Client{cfg: cfg, conn: ssh.NewClient(c, chans, reqs), stop: make(chan struct{})}
+	cl := &Client{ConnectMS: elapsed.Milliseconds(), cfg: cfg, conn: ssh.NewClient(c, chans, reqs), stop: make(chan struct{})}
 	go cl.keepalive()
 	return cl, nil
 }

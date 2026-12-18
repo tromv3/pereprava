@@ -8,7 +8,12 @@ window.runtime=new Proxy({},{get:()=>()=>{}});
 window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
-Health:()=>({installed:true,problems:[],warnings:[]}),
+Health:id=>{
+ if(window.down===id) throw Error('SSH offline');
+ return {installed:true,problems:[],warnings:[],ms:12,xray:true,active:'primary.test',
+ metrics:{cpu:23,ram:44,disk:50},reserve:{timer:true,candidates:[{name:'backup.test',ok:true,days:50}]},
+ exits:id==='a'?[{name:'monitor-exit',ok:true,ms:42}]:[]};
+},
 ClientState:()=>({running:!!window.switchTest,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
 ClientDisconnect:()=>{window.locked=false},
 ClientProfiles:()=>window.savedProfiles||[],
@@ -35,6 +40,21 @@ await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
 const click=t=>p.getByText(t,{exact:true}).first().click();
 await p.setViewportSize({width:860,height:650});
 await p.locator('.server-card').first().waitFor();
+await click('Мониторинг');
+await p.getByText('23%',{exact:true}).waitFor();
+await p.getByText('backup.test').waitFor();
+await p.getByText('42 мс',{exact:true}).waitFor();
+await p.evaluate(()=>window.down='a');
+await click('Проверить сейчас');
+await p.getByText(/Не удалось подключиться по SSH/).first().waitFor();
+await p.evaluate(()=>window.down='');
+await click('Проверить сейчас');
+await p.getByText(/2 из 3/).waitFor();
+await p.getByText(/Сбои и изменения статуса · 2/).waitFor();
+assert(!await p.evaluate(()=>localStorage.getItem('vps-checks.a').includes('primary.test')));
+await p.getByLabel('Сервер мониторинга').selectOption('b');
+assert.equal(await p.getByText('monitor-exit').count(),0);
+await click('Закрыть');
 await click('Сохранить последнее…');await p.getByLabel('Имя профиля').fill('Дом');await click('Сохранить');
 await p.getByLabel('В избранное · Дом').click();
 await p.getByLabel('Убрать из избранного · Дом').waitFor();

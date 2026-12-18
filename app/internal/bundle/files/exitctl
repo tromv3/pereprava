@@ -2480,14 +2480,77 @@ def cert_report(domain):
     return rep
 
 
+def cpu_sample():
+    line = (read_file("/proc/stat") or "").partition("\n")[0].split()
+    if len(line) < 5 or line[0] != "cpu":
+        return None
+    try:
+        ticks = list(map(int, line[1:9]))  # guest is already included in user
+        return sum(ticks), sum(ticks[3:5])
+    except ValueError:
+        return None
+
+
+def used_percent(total, free):
+    if total > 0 and 0 <= free <= total:
+        return round(100 * (total - free) / total, 1)
+
+
+def reserve_health(active, warnings):
+    try:
+        state = load(RESERVE, {})
+        names = state.get("names", [])
+        linked = len(state.get("links", {}))
+        if not (names or linked or state.get("pending")):
+            return None
+        timer = run_text("systemctl", "is-active", RESERVE_UNIT + ".timer") == "active"
+        if not timer:
+            warnings.append("Таймер резерва SNI остановлен")
+        if run_text("systemctl", "is-failed", RESERVE_UNIT + ".service") == "failed":
+            warnings.append("Ошибка последнего запуска службы резерва SNI")
+        if state.get("pending"):
+            warnings.append("Обновление PP1 ожидает повторной публикации")
+        if names and active not in names:
+            warnings.append("Текущий SNI вне списка резерва")
+        candidates = []
+        for name in names[:3]:
+            if name == active:
+                continue
+            cert = cert_report(name)
+            candidates.append({"name": name, "ok": cert["ok"], "days": cert.get("days_left")})
+            if not cert["ok"] or cert["days_left"] < SNI_CERT_MIN_DAYS:
+                warnings.append(f"Проверьте TLS и срок сертификата резервного SNI {name}")
+        return {"timer": timer, "linked": linked, "candidates": candidates}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        warnings.append("Не удалось проверить резерв SNI")
+        return {"error": True}
+
+
 def health_report():
     """Что сломалось или скоро сломается: problems — уже не работает, warnings — стоит посмотреть."""
+    start = time.monotonic()
+    before = cpu_sample()
     st = status_report()
+    time.sleep(max(0, .25 - (time.monotonic() - start)))
+    after = cpu_sample()
+    mem, disk = st.get("memory"), st.get("disk")
+    metrics = {
+        "cpu": used_percent(after[0]-before[0], after[1]-before[1]) if before and after else None,
+        "ram": used_percent(mem["total"], mem["available"]) if mem else None,
+        "disk": used_percent(disk["total"], disk["free"]) if disk else None,
+    }
     rep = {"installed": st["installed"], "mode": st["mode"], "xray": st["xray"]["active"],
+           "metrics": metrics, "version": st["xray"].get("version"), "active": st.get("sni"),
            "sni": None, "exits": None, "egress": st["egress"], "problems": [], "warnings": []}
+    for key, label in (("cpu", "Процессор"), ("ram", "Память"), ("disk", "Диск /")):
+        value = metrics[key]
+        if value is not None and value >= 90:
+            category = "problems" if key == "disk" and value >= 97 else "warnings"
+            rep[category].append(f"{label} — {value}%")
     if not st["installed"]:
         return rep
     problems, warnings = rep["problems"], rep["warnings"]
+    rep["reserve"] = reserve_health(st["sni"], warnings)
     if not st["xray"]["active"]:
         problems.append("Xray не работает: клиенты не могут подключиться")
     blocked = [h for h, ok in st["egress"].items() if not ok]

@@ -67,8 +67,8 @@ $alwaysOn = $manifest.SelectSingleNode("//meta-data[@*[local-name()='name']='and
 $alwaysOn.SetAttribute('value','http://schemas.android.com/apk/res/android',([bool]$CoreAar).ToString().ToLowerInvariant()) | Out-Null
 if ($CoreAar) { $manifest.manifest.application.SetAttribute('extractNativeLibs','http://schemas.android.com/apk/res/android','true') }
 $manifest.Save("$run/AndroidManifest.xml")
-$version = if ($CoreAar) { '0.9.4' } else { '0.1.0-profile-preview' }
-$code = if ($CoreAar) { '12' } else { '1' }
+$version = if ($CoreAar) { '0.9.5' } else { '0.1.0-profile-preview' }
+$code = if ($CoreAar) { '13' } else { '1' }
 $linkArgs = @('link','-I',$androidJar,'--manifest',"$run/AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35','--version-code',$code,'--version-name',$version,'-o',"$run/unsigned.apk")
 if (!$DeviceBuild) { $linkArgs += '--debug-mode' }
 Run "$tools/aapt2.exe" @('compile','--dir',"$root/app/src/main/res",'-o',"$run/resources.zip")
