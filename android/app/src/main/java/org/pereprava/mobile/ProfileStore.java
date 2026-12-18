@@ -52,8 +52,23 @@ final class ProfileStore {
         java.util.List<String> ids = new java.util.ArrayList<>();
         for (String id : preferences.getAll().keySet())
             if (id.equals("encrypted") || id.startsWith("profile.")) ids.add(id);
-        java.util.Collections.sort(ids);
+        java.util.Collections.sort(ids, (a,b) -> {
+            int order = Boolean.compare(favorite(b),favorite(a));
+            return order == 0 ? a.compareTo(b) : order;
+        });
         return ids;
+    }
+
+    boolean favorite(String id) { return preferences.getBoolean("star." + id, false); }
+    void toggleFavorite() {
+        String id = selected();
+        commit(preferences.edit().putBoolean("star." + id, !favorite(id)));
+    }
+    String alias(String id) throws Exception { return read("alias." + id); }
+    void rename(String name) throws Exception {
+        String value = name.trim();
+        if (value.length()>48 || value.contains("://")) throw new IllegalArgumentException();
+        commit(preferences.edit().putString("alias."+selected(),value.isEmpty()?null:encrypt(value)));
     }
 
     private void commit(SharedPreferences.Editor editor) {
@@ -113,7 +128,7 @@ final class ProfileStore {
         String id = selected();
         java.util.List<String> rest = slots();
         rest.remove(id);
-        commit(preferences.edit().remove(id).remove("rev." + id).remove("url." + id)
+        commit(preferences.edit().remove(id).remove("rev." + id).remove("url." + id).remove("star."+id).remove("alias."+id)
             .putString("selected", rest.isEmpty() ? "encrypted" : rest.get(0)));
     }
 }

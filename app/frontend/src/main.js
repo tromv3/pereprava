@@ -6,7 +6,7 @@ import {
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
   LatestXray, UpdateGeodata, UpdateTool, UpdateXray, UseExit,
-  ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState, ClientProcesses,
+  ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState, ClientProcesses, ClientProfiles, ClientProfile,
   ChooseGeoFiles, ChooseXrayFile, ImportXray, UpdateGeodataFromFiles, UpdateXrayFromFile,
 } from '../wailsjs/go/main/App';
 import { ClipboardSetText, EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime';
@@ -349,6 +349,9 @@ function renderSide() {
   const running=[...operations.values()].flatMap(list=>[...list.values()]).filter(o=>o.running).length;
   const item=(view,label,symbol,onclick,badge)=>h('button',{class:'nav-item'+(state.view===view?' selected':''),onclick},
     icon(symbol),label,badge&&h('small',{},badge));
+  if(!state.servers.length&&!running)return h('aside',{class:'side'},h('h1',{},icon('mark'),'Переправа'),
+    h('nav',{'aria-label':'Главное меню'},item('empty','Обзор','home',goHome),item('client','Подключение','client',openClient)),
+    h('div',{class:'side-foot'},h('button',{class:'link-btn',onclick:()=>openForm(null)},'Добавить VPS')));
   const servers=h('div',{class:'server-list'});
   const search=h('input',{type:'search',placeholder:'Имя или адрес',value:state.query||'','aria-label':'Поиск сервера'});
   const populate=()=>{
@@ -386,6 +389,44 @@ function serverCards(){
       h('span',{},h('span',{class:'dot dot-'+level}),HEALTH_TITLES[level]));
   }));
 }
+function profilePanel(cs){
+  const rows=h('div'),error=h('p',{class:'error',role:'status'});
+  const panel=h('section',{class:'panel'},h('div',{class:'page-title'},h('h3',{},'Мои подключения'),
+    cs.saved?.link&&h('button',{onclick:()=>change('save')},'Сохранить последнее…')),rows,error);
+  async function change(action,name=''){
+    let value='';
+    if(action==='save'||action==='rename'){
+      const input=h('input',{value:name,maxlength:48,'aria-label':'Имя профиля',placeholder:'Например, Дом'});
+      value=await modal(close=>[h('h3',{},name?'Переименовать профиль':'Сохранить последнее подключение'),
+        h('p',{},'Профиль сохранит ссылку, режим, настройки DNS и исключения.'),input,
+        h('div',{class:'modal-actions'},h('button',{onclick:()=>close(null)},'Отмена'),h('button',{onclick:()=>close(input.value)},'Сохранить'))]);
+      if(value===null)return;
+    }
+    if(action==='delete'&&!await confirmDialog('Удалить «'+name+'»?','Удалится только запись из списка. Последнее подключение и доступ на сервере сохранятся.','Удалить'))return;
+    if(action==='connect'&&cs.running&&!await confirmDialog('Переключиться на «'+name+'»?','Текущее соединение прервётся. До запуска нового подключения трафик может идти напрямую.','Переключиться'))return;
+    panel.inert=true;
+    try{
+      await ClientProfile(action,name,value);
+      if(action==='connect')await refreshClient();
+      if(state.view==='empty')renderEmpty();
+    }catch(e){error.textContent=msg(e)}finally{panel.inert=false}
+  }
+  ClientProfiles().then(list=>{
+    if(!list?.length){rows.append(h('p',{class:'hint'},'Подключитесь по ссылке или подписке и сохраните подключение под удобным именем.'));return;}
+    if(cs.killSwitch)rows.append(h('p',{class:'hint'},'Для смены профиля сначала отключите VPN и снимите блокировку.'));
+    for(const p of list){
+      const star=p.favorite?'Убрать из избранного':'В избранное';
+      rows.append(h('div',{class:'row',style:'margin:10px 0;flex-wrap:wrap'},
+        h('button',{title:star,'aria-label':star+' · '+p.name,onclick:()=>change('favorite',p.name)},p.favorite?'★':'☆'),
+        h('div',{style:'flex:1;min-width:120px;overflow-wrap:anywhere'},h('strong',{},p.name),h('div',{class:'hint'},p.mode)),
+        h('button',{onclick:()=>change('connect',p.name),disabled:cs.killSwitch||cs.health==='retry'},cs.running?'Переключиться':'Подключить'),
+        h('button',{onclick:()=>change('rename',p.name)},'Переименовать'),
+        h('button',{class:'danger',onclick:()=>change('delete',p.name)},'Удалить')));
+    }
+  }).catch(e=>{error.textContent=msg(e)});
+  return panel;
+}
+
 function renderEmpty(){
   const cs=state.client||{};
   const saved=cs.saved;
@@ -410,10 +451,10 @@ function renderEmpty(){
       h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch||pending?'Ожидание перезапуска ядра':quick?
         [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.killSwitch?'TUN + Kill Switch':saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
       h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch||pending?'Управление':quick?'Быстрое подключение':'Подключиться')),
-    problem,
-    h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
+    problem,profilePanel(cs),
+    !!state.servers.length&&h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
-    state.servers.length?serverCards():h('p',{class:'subtitle'},'Добавьте VPS для управления по SSH. Для подключения по ссылке сервер добавлять не нужно.')]);
+    state.servers.length?serverCards():null]);
 }
 
 function showJobs(){
@@ -2042,8 +2083,10 @@ function renderClient() {
   }
 
   // Откуда ссылка: пользователь сервера из списка или своя ссылка.
-  const srcServer = h('input', { type: 'radio', name: 'csrc', checked: !!saved.serverId || !saved.link, style: 'width:auto;margin-right:6px' });
-  const srcLink = h('input', { type: 'radio', name: 'csrc', checked: !saved.serverId && !!saved.link, style: 'width:auto;margin-right:6px' });
+  const managed=state.servers.some(s=>s.id===saved.serverId);
+  const fromPanel=managed||(!saved.link&&state.servers.length>0);
+  const srcServer = h('input', { type: 'radio', name: 'csrc', checked: fromPanel, style: 'width:auto;margin-right:6px' });
+  const srcLink = h('input', { type: 'radio', name: 'csrc', checked: !fromPanel, style: 'width:auto;margin-right:6px' });
   const serverSel = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Сервер...'),
     state.servers.map((s) => h('option', { value: s.id }, s.name)));
   const userSel = h('select', { style: 'width:auto', disabled: true }, h('option', { value: '' }, 'Пользователь...'));
@@ -2052,7 +2095,7 @@ function renderClient() {
     h('p',{class:'hint'},'Подписка доверенного администратора может менять адрес и ключи VPN. Храните ссылку в секрете.'));
   srcLink.addEventListener('change', () => { personal.open = true; linkInput.focus(); });
   srcServer.addEventListener('change', () => { personal.open = false; });
-  if (!saved.serverId && saved.link) linkInput.value = saved.link;
+  if (!managed && saved.link) linkInput.value = saved.link;
   let users = [];
   let revision = 0;
   const exitMode = h('input', {type:'checkbox', checked:saved.user === '@exit', style:'width:auto'});
@@ -2197,9 +2240,9 @@ function renderClient() {
       h('p', { class: 'hint', style: 'margin-bottom:10px' },
         'Встроенный клиент: Xray запускается на этом компьютере и подключается к вашему серверу, отдельная программа вроде v2rayN не нужна. При первом подключении Xray скачается с GitHub.'),
       errorBox,
-      h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Из панели · автообновление ссылки'),
-      h('label', {style:'display:block;margin:8px 22px'}, exitMode, ' Подключаться напрямую к выходной ноде'),
-      h('div', { class: 'row', style: 'margin:0 0 12px 22px' }, serverSel, userSel),
+      !!state.servers.length&&h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Из панели · автообновление ссылки'),
+      !!state.servers.length&&h('label', {style:'display:block;margin:8px 22px'}, exitMode, ' Подключаться напрямую к выходной ноде'),
+      !!state.servers.length&&h('div', { class: 'row', style: 'margin:0 0 12px 22px' }, serverSel, userSel),
       h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Подписка Переправы или своя ссылка VLESS'),
       personal,
       h('h4', {}, 'Режим'),

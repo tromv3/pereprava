@@ -79,20 +79,21 @@ type ClientInfo struct {
 }
 
 type clientState struct {
-	health     string
-	guard      client.Guard // writes under opMu and mu, reads under either lock
-	endpoint   netip.AddrPort
-	stop       chan struct{}
-	notice     string
-	opMu       sync.Mutex
-	generation uint64
-	lastCrash  time.Time
-	mu         sync.Mutex
-	runner     client.Runner
-	running    ClientRequest
-	name       string
-	host       string
-	err        string
+	socksPort, httpPort int
+	health              string
+	guard               client.Guard // writes under opMu and mu, reads under either lock
+	endpoint            netip.AddrPort
+	stop                chan struct{}
+	notice              string
+	opMu                sync.Mutex
+	generation          uint64
+	lastCrash           time.Time
+	mu                  sync.Mutex
+	runner              client.Runner
+	running             ClientRequest
+	name                string
+	host                string
+	err                 string
 }
 
 func (a *App) clientDir() string { return filepath.Join(a.store.Dir(), "client") }
@@ -129,7 +130,7 @@ func (a *App) ClientState() ClientInfo {
 		Health:     cs.health,
 		KillSwitch: cs.guard != nil,
 		Running:    cs.runner.Running(), Name: cs.name, Host: cs.host,
-		SocksPort: clientSocksPort, HTTPPort: clientHTTPPort,
+		SocksPort: cs.socksPort, HTTPPort: cs.httpPort,
 		SystemProxy: cs.running.SystemProxy, TUN: cs.running.TUN, Country: cs.running.Country,
 		DNSServers: cs.running.DNSServers,
 		Notice:     cs.notice, Error: cs.err, Log: cs.runner.Log(), OS: goruntime.GOOS,
@@ -145,11 +146,15 @@ func (a *App) ClientState() ClientInfo {
 }
 
 func (a *App) loadClientSaved() (ClientRequest, error) {
-	var req ClientRequest
 	data, err := os.ReadFile(filepath.Join(a.store.Dir(), "client.json"))
 	if err != nil {
-		return req, err
+		return ClientRequest{}, err
 	}
+	return decodeClient(data)
+}
+
+func decodeClient(data []byte) (ClientRequest, error) {
+	var req ClientRequest
 	var s clientSaved
 	if err := json.Unmarshal(data, &s); err != nil {
 		return req, err
@@ -182,6 +187,16 @@ func (a *App) saveClient(req ClientRequest) error {
 	}
 	data, _ := json.MarshalIndent(clientSaved{KillSwitch: req.KillSwitch, LinkEnc: enc, ServerID: req.ServerID, User: req.User,
 		SystemProxy: req.SystemProxy, TUN: req.TUN, Country: req.Country, DNSServers: req.DNSServers, DirectSites: req.DirectSites, DirectApps: req.DirectApps}, "", "  ")
+	if err = a.writeClientFile("client.json", data); err != nil {
+		return err
+	}
+	if req.feed.Source != "" || req.ServerID != "" {
+		return a.syncBookmarks(req, enc)
+	}
+	return nil
+}
+
+func (a *App) writeClientFile(name string, data []byte) error {
 	f, err := os.CreateTemp(a.store.Dir(), ".client-*")
 	if err != nil {
 		return err
@@ -197,7 +212,7 @@ func (a *App) saveClient(req ClientRequest) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), filepath.Join(a.store.Dir(), "client.json"))
+	return os.Rename(f.Name(), filepath.Join(a.store.Dir(), name))
 }
 
 // ClientConnect запускает встроенный клиент: локальный Xray с SOCKS5 и HTTP-прокси на 127.0.0.1,
@@ -206,6 +221,11 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs := &a.client
 	cs.opMu.Lock()
 	defer cs.opMu.Unlock()
+	return a.connectProfile(req)
+}
+
+func (a *App) connectProfile(req ClientRequest) error {
+	cs := &a.client
 	if cs.guard != nil {
 		return errors.New("сначала отключите действующий Kill Switch")
 	}
@@ -215,8 +235,18 @@ func (a *App) ClientConnect(req ClientRequest) error {
 			return subscription.ErrInvalid
 		}
 		old := subscription.Profile{Source: req.Link}
-		if saved, err := a.loadClientSaved(); err == nil && saved.feed.Source == req.Link {
+		if req.feed.Source == req.Link {
+			old = req.feed
+		}
+		if saved, err := a.loadClientSaved(); err == nil && saved.feed.Source == req.Link && saved.feed.Revision >= old.Revision {
 			old = saved.feed
+		}
+		if list, err := a.bookmarks(); err == nil {
+			for _, b := range list {
+				if p, e := decodeClient(b.Data); e == nil && p.feed.Source == req.Link && p.feed.Revision > old.Revision {
+					old = p.feed
+				}
+			}
 		}
 		fresh, err := old.Fetch()
 		if err != nil && old.Link == "" {
@@ -290,7 +320,7 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 			return fmt.Errorf("не удалось восстановить предыдущий прокси: %w", err)
 		}
 	}
-	for _, p := range []int{clientSocksPort, clientHTTPPort} {
+	for _, p := range []int{cs.socksPort, cs.httpPort} {
 		if !client.PortFree(p) {
 			return fmt.Errorf("порт 127.0.0.1:%d занят другой программой: закройте её или другой клиент", p)
 		}
@@ -304,7 +334,7 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 			return err
 		}
 	}
-	opts := client.Options{SocksPort: clientSocksPort, HTTPPort: clientHTTPPort, TUN: req.TUN, DNSServers: req.DNSServers}
+	opts := client.Options{SocksPort: cs.socksPort, HTTPPort: cs.httpPort, TUN: req.TUN, DNSServers: req.DNSServers}
 	opts.KillSwitch = req.KillSwitch
 	if req.Country != "" && !req.KillSwitch {
 		geoip, _ := os.ReadFile(filepath.Join(dir, "geoip.dat"))
@@ -381,7 +411,7 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 		cs.guard, cs.endpoint, cs.running = g, ep, req
 		cs.mu.Unlock()
 	}
-	if err := cs.runner.Start(exe, cfgPath, dir, clientSocksPort); err != nil {
+	if err := cs.runner.Start(exe, cfgPath, dir, cs.socksPort); err != nil {
 		if cs.guard != nil {
 			a.guardFailure(err)
 		}
@@ -395,7 +425,7 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 		}
 	}
 	if req.SystemProxy && !req.TUN {
-		if err := client.SetSystemProxy(clientHTTPPort, a.proxyBackup()); err != nil {
+		if err := client.SetSystemProxy(cs.httpPort, a.proxyBackup()); err != nil {
 			cs.runner.Stop()
 			return fmt.Errorf("не удалось включить системный прокси: %w", err)
 		}

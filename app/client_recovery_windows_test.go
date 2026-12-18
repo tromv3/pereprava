@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,21 @@ func TestLocalXrayRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewApp()
+	// Reserve distinct test ports even when the desktop VPN is already running.
+	var listeners []net.Listener
+	for _, port := range []*int{&a.client.socksPort, &a.client.httpPort} {
+		l, e := net.Listen("tcp4", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { l.Close() })
+		listeners = append(listeners, l)
+		*port = l.Addr().(*net.TCPAddr).Port
+	}
+	for _, l := range listeners {
+		l.Close()
+	}
+	clientSocksPort, clientHTTPPort := a.client.socksPort, a.client.httpPort
 	a.store = s
 	if err := os.MkdirAll(a.clientDir(), 0700); err != nil {
 		t.Fatal(err)

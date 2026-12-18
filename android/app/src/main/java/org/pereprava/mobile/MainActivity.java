@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -29,7 +30,7 @@ public class MainActivity extends Activity {
         }
     };
     private int card = -1;
-    private Button pick, source;
+    private Button pick, source, quickPick, star, rename;
     private EditText input;
     private String previousSync = "";
     private String profileName = "";
@@ -124,6 +125,10 @@ public class MainActivity extends Activity {
         connect.setEnabled(!importing && (core || !hasProfile));
         save.setEnabled(!importing && !active && !starting);
         pick.setEnabled(save.isEnabled() && hasSlots);
+        quickPick.setVisibility(hasSlots && !active && !starting ? View.VISIBLE : View.GONE);
+        quickPick.setEnabled(pick.isEnabled());
+        star.setEnabled(save.isEnabled() && hasProfile);
+        rename.setEnabled(star.isEnabled());
         source.setEnabled(save.isEnabled() && hasProfile && !subscribed);
         clear.setEnabled(pick.isEnabled());
         for (Button b : new Button[]{save, clear, connect, compare, mtu}) b.setAlpha(b.isEnabled() ? 1f : .45f);
@@ -176,6 +181,11 @@ public class MainActivity extends Activity {
         headline = label(home, "", 26, -1);
         vpnStatus = label(home, "", 16, 0xffd0e3ef);
         details = label(home, "", 14, 0xff82e7cc);
+        quickPick = new Button(this);
+        quickPick.setText("Выбрать профиль");
+        style(quickPick,PAPER,INK);
+        home.addView(quickPick);
+        quickPick.setOnClickListener(v -> pickProfile());
         LinearLayout profile = column(bodies[1], card);
         status = label(profile, "", 16, INK);
         label(profile, "Отключите VPN перед заменой или удалением профиля.", 14, INK);
@@ -213,9 +223,28 @@ public class MainActivity extends Activity {
             }).show());
         label(settings, "Восстановление связи", 20, INK);
         pick = new Button(this);
+        star = new Button(this);
+        rename = new Button(this);
+        rename.setText("Переименовать профиль");
+        star.setOnClickListener(v -> {
+            try { store.toggleFavorite(); refresh(); render(); }
+            catch(Exception e) { status.setText("Не удалось изменить избранное"); }
+        });
+        rename.setOnClickListener(v -> {
+            EditText field = new EditText(this);
+            field.setSingleLine(true);
+            field.setHint("Пустое поле вернёт исходное имя");
+            try { field.setText(store.alias(store.selected())); }
+            catch(Exception e) { status.setText("Имя недоступно"); return; }
+            new android.app.AlertDialog.Builder(this).setTitle("Имя профиля").setView(field)
+                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+                    try { store.rename(field.getText().toString()); refresh(); render(); }
+                    catch(Exception e) { status.setText("Не удалось сохранить имя. До 48 символов, без ссылок."); }
+                }).show();
+        });
         source = new Button(this);
         Button qr = new Button(this);
-        for (Button b : new Button[]{pick, source, qr}) {
+        for (Button b : new Button[]{pick, star, rename, source, qr}) {
             profile.addView(b);
             style(b, PAPER, INK);
             ((LinearLayout.LayoutParams)b.getLayoutParams()).bottomMargin = dp(8);
@@ -487,7 +516,9 @@ public class MainActivity extends Activity {
                 String link = store.read(ids.get(i));
                 Profile p = Profile.parse(link);
                 String name = java.net.URI.create(link).getFragment();
-                names[i] = (name == null ? "" : name + " · ") + p.host + ":" + p.port + "\n" + p.sni;
+                String alias = store.alias(ids.get(i));
+                if (alias != null) name = alias;
+                names[i] = (store.favorite(ids.get(i))?"★ ":"") + (name == null ? "" : name + " · ") + p.host + ":" + p.port + "\n" + p.sni;
             } catch (Exception e) { names[i] = "Профиль недоступен"; }
         }
         new android.app.AlertDialog.Builder(this).setTitle("Профили")
@@ -535,6 +566,7 @@ public class MainActivity extends Activity {
         int count = store.slots().size();
         hasSlots = count > 0;
         pick.setText("Выбрать профиль · " + count);
+        star.setText(store.favorite(store.selected()) ? "★ Убрать из избранного" : "☆ В избранное");
         source.setText("Обновление SNI · выкл.");
         hasProfile = false;
         subscribed = false;
@@ -545,6 +577,9 @@ public class MainActivity extends Activity {
             String name = java.net.URI.create(raw).getFragment();
             profileName = name == null || name.trim().isEmpty() ? "VLESS / REALITY" :
                 name.replaceAll("\\p{Cntrl}", " ").substring(0, Math.min(42, name.length()));
+            String alias = store.alias(store.selected());
+            if(alias!=null)profileName=alias;
+            if(store.favorite(store.selected()))profileName="★ "+profileName;
             hasProfile = true;
             String url = store.source();
             subscribed = Subscription.isFeed(url);

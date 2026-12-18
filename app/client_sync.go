@@ -163,7 +163,7 @@ func (a *App) watchClient(stop <-chan struct{}) {
 				syncAt = now.Add(time.Minute)
 			}
 		}
-		online := localReady(clientSocksPort) && tunnelOnline(clientHTTPPort, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace")
+		online := localReady(cs.socksPort) && tunnelOnline(cs.httpPort, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace")
 		cs.opMu.Lock()
 		if cs.generation != id || !cs.runner.Running() {
 			cs.opMu.Unlock()

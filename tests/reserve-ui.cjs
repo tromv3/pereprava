@@ -11,6 +11,13 @@ RestorePoint:(...params)=>{window.restore=params},
 Health:()=>({installed:true,problems:[],warnings:[]}),
 ClientState:()=>({running:false,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
 ClientDisconnect:()=>{window.locked=false},
+ClientProfiles:()=>window.savedProfiles||[],
+ClientProfile:(action,name,value)=>{
+ if(action==='save')window.savedProfiles=[{name:value,mode:'TUN',favorite:false}];
+ if(action==='favorite')window.savedProfiles[0].favorite=true;
+ if(action==='connect')window.chosen=name;
+ if(action==='delete')window.savedProfiles=[];
+},
 ClientConnect:r=>{window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
 ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22},{id:'offline',name:'Offline',host:'192.0.2.99'}].filter(s=>s.id!==window.removed),
 Status:id=>id==='offline'?Promise.reject(Error('SSH unavailable')):({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
@@ -25,6 +32,12 @@ await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
 const click=t=>p.getByText(t,{exact:true}).first().click();
 await p.setViewportSize({width:860,height:650});
 await p.locator('.server-card').first().waitFor();
+await click('Сохранить последнее…');await p.getByLabel('Имя профиля').fill('Дом');await click('Сохранить');
+await p.getByLabel('В избранное · Дом').click();
+await p.getByLabel('Убрать из избранного · Дом').waitFor();
+await click('Подключить');await p.waitForFunction(()=>window.chosen==='Дом');
+await click('Удалить');await p.locator('.modal').getByText('Удалить',{exact:true}).click();
+await p.waitForFunction(()=>window.savedProfiles.length===0);
 await click('Быстрое подключение');
 assert.deepEqual(await p.evaluate(()=>window.quick),{link:'vless://fixture',tun:true,directSites:'example.org'});
 await click('Подключение');
@@ -77,5 +90,14 @@ await address.fill('wrong');assert.ok(await p.getByText('Очистить без
 await address.fill('192.0.2.10');await click('Очистить без копии');
 await p.waitForFunction(()=>window.erase);
 assert.deepEqual(await p.evaluate(()=>window.erase),['a','192.0.2.10']);
-assert.deepEqual(errors,[]);console.log('PASS quick connect, offline removal, reserve, links, history, cleanup, change role');
+await p.reload();
+await p.evaluate(()=>{
+ window.runtime=new Proxy({},{get:()=>()=>{}});
+ window.go={main:{App:new Proxy({},{get:(_,key)=>async()=>key==='ClientState'?{saved:{}}:[]})}};
+});
+await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
+await click('Подключение');
+await p.getByPlaceholder(/pp1=/).waitFor();
+assert.equal(await p.getByText('Из панели · автообновление ссылки').count(),0);
+assert.deepEqual(errors,[]);console.log('PASS profiles, simple mode, quick connect, offline removal, reserve, links, history, cleanup, change role');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1})

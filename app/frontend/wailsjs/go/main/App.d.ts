@@ -41,6 +41,10 @@ export function ClientEnableTUN():Promise<void>;
 
 export function ClientProcesses():Promise<Array<string>>;
 
+export function ClientProfile(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function ClientProfiles():Promise<Array<main.ProfileSummary>>;
+
 export function ClientState():Promise<main.ClientInfo>;
 
 export function CloseExit(arg1:string):Promise<void>;

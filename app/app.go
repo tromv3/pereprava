@@ -89,7 +89,9 @@ type App struct {
 }
 
 // NewApp создаёт приложение.
-func NewApp() *App { return &App{conns: map[string]*conn{}} }
+func NewApp() *App {
+	return &App{conns: map[string]*conn{}, client: clientState{socksPort: clientSocksPort, httpPort: clientHTTPPort}}
+}
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx

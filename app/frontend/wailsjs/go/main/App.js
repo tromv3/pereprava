@@ -78,6 +78,14 @@ export function ClientProcesses() {
   return window['go']['main']['App']['ClientProcesses']();
 }
 
+export function ClientProfile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ClientProfile'](arg1, arg2, arg3);
+}
+
+export function ClientProfiles() {
+  return window['go']['main']['App']['ClientProfiles']();
+}
+
 export function ClientState() {
   return window['go']['main']['App']['ClientState']();
 }

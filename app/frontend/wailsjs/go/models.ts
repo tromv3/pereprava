@@ -154,6 +154,22 @@ export namespace main {
 	        this.opened = source["opened"];
 	    }
 	}
+	export class ProfileSummary {
+	    name: string;
+	    favorite: boolean;
+	    mode: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ProfileSummary(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.favorite = source["favorite"];
+	        this.mode = source["mode"];
+	    }
+	}
 export class ServerInput {
 	    id: string;
 	    name: string;
