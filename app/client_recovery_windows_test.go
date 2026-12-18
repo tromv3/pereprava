@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"vless-bridge/internal/bundle"
 	"vless-bridge/internal/client"
+	"vless-bridge/internal/remote"
 	"vless-bridge/internal/store"
 )
 
@@ -97,6 +102,35 @@ func TestLocalXrayRecovery(t *testing.T) {
 	defer a.ClientDisconnect()
 	start()
 	check("start")
+	if host := os.Getenv("PP_TEST_EXIT_HOST"); live && host != "" {
+		first, _ := client.ParseLink(req.Link)
+		t.Logf("first matches requested exit: %v, matches bridge: %v", first.Host == host, first.Host == os.Getenv("PP_TEST_BRIDGE_HOST"))
+		alternate := verifiedExit(t, host)
+		second, e := client.ParseLink(alternate)
+		if e != nil || first.Host == second.Host {
+			t.Fatal("need two different VPN endpoints")
+		}
+		if err = a.ClientProfile("save", "", "first"); err != nil {
+			t.Fatal("cannot save first")
+		}
+		if err = a.ClientConnect(ClientRequest{Link: alternate}); err != nil {
+			t.Fatalf("second profile: %v", err)
+		}
+		check("second server")
+		if err = a.ClientProfile("connect", "first", ""); err != nil {
+			t.Fatalf("return: %v", err)
+		}
+		check("return to first server")
+		bad := ClientRequest{Link: "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:1?security=reality&sni=example.org&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE", DirectSites: "www.gstatic.com\n1.1.1.1"}
+		if err = a.ClientConnect(bad); err == nil {
+			t.Fatal("unreachable endpoint accepted")
+		}
+		last, e := a.loadClientSaved()
+		if e != nil || last.Link != req.Link || cs.running.Link != req.Link || cs.health != "online" {
+			t.Fatal("rollback lost original profile")
+		}
+		check("unreachable server rollback")
+	}
 	var watch linkWatch
 	now := time.Now()
 	watch.observe(now, "wifi", true)
@@ -197,4 +231,50 @@ func TestLocalXrayRecovery(t *testing.T) {
 	if cs.runner.Running() {
 		t.Fatal("manual stop triggered recovery")
 	}
+}
+
+// Local opt-in only. Read the exit's published link through pinned SSH.
+func verifiedExit(t *testing.T, host string) string {
+	t.Helper()
+	s, err := store.Open("")
+	if err != nil {
+		t.Fatal("store unavailable")
+	}
+	rows, err := s.List()
+	if err != nil {
+		t.Fatal("list unavailable")
+	}
+	for _, srv := range rows {
+		if srv.Host != host || srv.Fingerprint == "" {
+			continue
+		}
+		cfg, e := remoteConfig(srv)
+		if e != nil {
+			t.Fatal("credential lookup failed")
+		}
+		c, e := remote.Dial(cfg)
+		if e != nil {
+			t.Fatal("pinned SSH unavailable")
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		tool, e := bundle.Read("exitctl")
+		if e != nil {
+			t.Fatal("missing bundled reader")
+		}
+		r, e := c.RunPrivate(ctx, "python3 - exit link --host "+remote.Quote(clientHost(srv))+" --json", string(tool))
+		var row struct{ Link string }
+		if e != nil || r.Code != 0 || json.Unmarshal([]byte(r.Stdout), &row) != nil || row.Link == "" {
+			for _, reason := range []string{"не найден настроенный выход", "invalid choice", "can't open file", "неполная конфигурация", "не удалось однозначно", "unrecognized arguments", "неверный адрес", "No such file", "не удалось получить"} {
+				if strings.Contains(r.Stderr+r.Stdout, reason) {
+					t.Fatal(reason)
+				}
+			}
+			t.Fatalf("no published exit link, code %d", r.Code)
+		}
+		return row.Link
+	}
+	t.Fatal("no trusted exit")
+	return ""
 }

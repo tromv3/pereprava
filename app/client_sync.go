@@ -102,6 +102,10 @@ type linkWatch struct {
 	misses         int
 }
 
+func checkRoute(port int) bool {
+	return tunnelOnline(port, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace")
+}
+
 func (w *linkWatch) observe(now time.Time, current string, ok bool) bool {
 	woke := !w.last.IsZero() && now.Unix()-w.last.Unix() > 60
 	moved := !w.last.IsZero() && current != "" && current != w.networks
@@ -138,7 +142,7 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		}
 		cs := &a.client
 		cs.opMu.Lock()
-		req, id := cs.running, cs.generation
+		req, id, port := cs.running, cs.generation, cs.probePort
 		running := cs.runner.Running()
 		waiting := cs.guard != nil || cs.health == "retry"
 		cs.opMu.Unlock()
@@ -163,7 +167,7 @@ func (a *App) watchClient(stop <-chan struct{}) {
 				syncAt = now.Add(time.Minute)
 			}
 		}
-		online := localReady(cs.socksPort) && tunnelOnline(cs.httpPort, "https://www.gstatic.com/generate_204", "https://1.1.1.1/cdn-cgi/trace")
+		online := localReady(cs.socksPort) && localReady(cs.httpPort) && checkRoute(port)
 		cs.opMu.Lock()
 		if cs.generation != id || !cs.runner.Running() {
 			cs.opMu.Unlock()
@@ -260,13 +264,15 @@ func (a *App) refreshRunning(req ClientRequest, id uint64, repair bool) {
 		}
 		return
 	}
+	var err error
 	if changed {
 		req.Link = next
-	}
-	err := a.clientConnectLocked(req, true)
-	if err != nil && changed && !cs.runner.Running() {
-		err = a.clientConnectLocked(old, true)
-		changed = false
+		err = a.switchClientLocked(req)
+		if err != nil && cs.generation != id {
+			return
+		}
+	} else {
+		err = a.clientConnectLocked(req, true)
 	}
 	if err != nil && !cs.runner.Running() {
 		a.repairFailure(err)

@@ -9,13 +9,16 @@ window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
 Health:()=>({installed:true,problems:[],warnings:[]}),
-ClientState:()=>({running:false,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
+ClientState:()=>({running:!!window.switchTest,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
 ClientDisconnect:()=>{window.locked=false},
 ClientProfiles:()=>window.savedProfiles||[],
 ClientProfile:(action,name,value)=>{
  if(action==='save')window.savedProfiles=[{name:value,mode:'TUN',favorite:false}];
  if(action==='favorite')window.savedProfiles[0].favorite=true;
- if(action==='connect')window.chosen=name;
+ if(action==='connect'){
+   if(window.switchTest){window.switchTest=false;throw 'Прежнее подключение восстановлено'}
+   window.chosen=name;window.switchTest=true;
+ }
  if(action==='delete')window.savedProfiles=[];
 },
 ClientConnect:r=>{window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
@@ -36,6 +39,10 @@ await click('Сохранить последнее…');await p.getByLabel('Им
 await p.getByLabel('В избранное · Дом').click();
 await p.getByLabel('Убрать из избранного · Дом').waitFor();
 await click('Подключить');await p.waitForFunction(()=>window.chosen==='Дом');
+await click('Переключиться');
+await p.locator('.modal').getByText('Переключиться',{exact:true}).click();
+await p.getByText('Прежнее подключение восстановлено',{exact:true}).waitFor();
+await p.getByLabel('Действия · Дом').click();
 await click('Удалить');await p.locator('.modal').getByText('Удалить',{exact:true}).click();
 await p.waitForFunction(()=>window.savedProfiles.length===0);
 await click('Быстрое подключение');

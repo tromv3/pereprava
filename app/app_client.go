@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -79,21 +80,21 @@ type ClientInfo struct {
 }
 
 type clientState struct {
-	socksPort, httpPort int
-	health              string
-	guard               client.Guard // writes under opMu and mu, reads under either lock
-	endpoint            netip.AddrPort
-	stop                chan struct{}
-	notice              string
-	opMu                sync.Mutex
-	generation          uint64
-	lastCrash           time.Time
-	mu                  sync.Mutex
-	runner              client.Runner
-	running             ClientRequest
-	name                string
-	host                string
-	err                 string
+	socksPort, httpPort, probePort int
+	health                         string
+	guard                          client.Guard // writes under opMu and mu, reads under either lock
+	endpoint                       netip.AddrPort
+	stop                           chan struct{}
+	notice                         string
+	opMu                           sync.Mutex
+	generation                     uint64
+	lastCrash                      time.Time
+	mu                             sync.Mutex
+	runner                         client.Runner
+	running                        ClientRequest
+	name                           string
+	host                           string
+	err                            string
 }
 
 func (a *App) clientDir() string { return filepath.Join(a.store.Dir(), "client") }
@@ -255,7 +256,15 @@ func (a *App) connectProfile(req ClientRequest) error {
 		fallback = err != nil
 		req.feed, req.Link = fresh, fresh.Link
 	}
-	err := a.clientConnectLocked(req, false)
+	var err error
+	if cs.runner.Running() {
+		if req.KillSwitch {
+			return errors.New("Перед включением Kill Switch отключите текущее соединение.")
+		}
+		err = a.switchClientLocked(req)
+	} else {
+		err = a.clientConnectLocked(req, false)
+	}
 	if err == nil {
 		cs.lastCrash = time.Time{}
 	}
@@ -269,6 +278,40 @@ func (a *App) connectProfile(req ClientRequest) error {
 }
 
 func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
+	return a.startClientLocked(req, refreshing, false)
+}
+
+// opMu is held throughout. Do not commit the new profile until HTTPS succeeds.
+func (a *App) switchClientLocked(next ClientRequest) error {
+	cs := &a.client
+	old, gen := cs.running, cs.generation
+	cause := a.startClientLocked(next, true, true)
+	if cause == nil {
+		return nil
+	}
+	if cs.generation == gen {
+		return cause
+	}
+	if err := a.clientConnectLocked(old, true); err != nil {
+		a.repairFailure(err)
+		return errors.New("Не удалось запустить ни новый, ни прежний профиль. Повторим запуск прежнего автоматически.")
+	}
+	restored := checkRoute(cs.probePort)
+	cs.mu.Lock()
+	if restored {
+		cs.health = "online"
+		cs.notice = "Переключение отменено. Прежнее подключение восстановлено, HTTPS доступен."
+	} else {
+		cs.health = "offline"
+		cs.notice = "Возвращён прежний профиль. HTTPS пока недоступен, автовосстановление включено."
+	}
+	message := cs.notice
+	cs.mu.Unlock()
+	a.emitClientState()
+	return errors.New(message)
+}
+
+func (a *App) startClientLocked(req ClientRequest, refreshing, verify bool) error {
 	cs := &a.client
 	link, err := client.ParseLink(req.Link)
 	if err != nil {
@@ -334,7 +377,13 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 			return err
 		}
 	}
-	opts := client.Options{SocksPort: cs.socksPort, HTTPPort: cs.httpPort, TUN: req.TUN, DNSServers: req.DNSServers}
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+	opts := client.Options{ProbePort: port, SocksPort: cs.socksPort, HTTPPort: cs.httpPort, TUN: req.TUN, DNSServers: req.DNSServers}
 	opts.KillSwitch = req.KillSwitch
 	if req.Country != "" && !req.KillSwitch {
 		geoip, _ := os.ReadFile(filepath.Join(dir, "geoip.dat"))
@@ -424,17 +473,30 @@ func (a *App) clientConnectLocked(req ClientRequest, refreshing bool) error {
 			return err
 		}
 	}
+	if verify && (!checkRoute(port) || !cs.runner.Running()) {
+		cs.runner.Stop()
+		return errors.New("Новый сервер не прошёл проверку HTTPS")
+	}
 	if req.SystemProxy && !req.TUN {
 		if err := client.SetSystemProxy(cs.httpPort, a.proxyBackup()); err != nil {
 			cs.runner.Stop()
 			return fmt.Errorf("не удалось включить системный прокси: %w", err)
 		}
+	} else if verify && cs.running.SystemProxy && !cs.running.TUN {
+		if err := client.RestoreSystemProxy(a.proxyBackup()); err != nil {
+			cs.runner.Stop()
+			return err
+		}
 	}
 	cs.mu.Lock()
 	started = true
+	cs.probePort = port
+	if verify {
+		cs.health = "online"
+	}
 	cs.running, cs.name, cs.host = req, link.Name, link.Host
 	cs.mu.Unlock()
-	if err := a.saveClient(req); err != nil {
+	if err := a.saveClient(req); err != nil && a.ctx != nil {
 		runtime.LogErrorf(a.ctx, "настройки клиента: %v", err)
 	}
 	a.emitClientState()

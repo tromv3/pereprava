@@ -403,13 +403,28 @@ function profilePanel(cs){
       if(value===null)return;
     }
     if(action==='delete'&&!await confirmDialog('Удалить «'+name+'»?','Удалится только запись из списка. Последнее подключение и доступ на сервере сохранятся.','Удалить'))return;
-    if(action==='connect'&&cs.running&&!await confirmDialog('Переключиться на «'+name+'»?','Текущее соединение прервётся. До запуска нового подключения трафик может идти напрямую.','Переключиться'))return;
+    if(action==='connect'&&cs.running&&!await confirmDialog('Переключиться на «'+name+'»?','Соединение прервётся, возможен прямой трафик. Если новый сервер не пройдёт проверку HTTPS, клиент вернёт прежний профиль.','Переключиться'))return;
+    if(action==='connect'){
+      state.profileError='';
+      state.profileProgress=cs.running?'Проверяем «'+name+'» через HTTPS…':'Подключаем «'+name+'»…';
+      error.className='hint';
+      error.textContent=state.profileProgress;
+    }
     panel.inert=true;
     try{
       await ClientProfile(action,name,value);
-      if(action==='connect')await refreshClient();
-      if(state.view==='empty')renderEmpty();
-    }catch(e){error.textContent=msg(e)}finally{panel.inert=false}
+    }catch(e){
+      if(action!=='connect'){error.textContent=msg(e);return}
+      state.profileError=msg(e);
+    }finally{
+      panel.inert=false;
+      if(action==='connect'){
+        await refreshClient();
+        state.profileProgress='';
+        if(state.view==='empty')renderEmpty();
+      }
+    }
+    if(action!=='connect'&&state.view==='empty')renderEmpty();
   }
   ClientProfiles().then(list=>{
     if(!list?.length){rows.append(h('p',{class:'hint'},'Подключитесь по ссылке или подписке и сохраните подключение под удобным именем.'));return;}
@@ -420,8 +435,13 @@ function profilePanel(cs){
         h('button',{title:star,'aria-label':star+' · '+p.name,onclick:()=>change('favorite',p.name)},p.favorite?'★':'☆'),
         h('div',{style:'flex:1;min-width:120px;overflow-wrap:anywhere'},h('strong',{},p.name),h('div',{class:'hint'},p.mode)),
         h('button',{onclick:()=>change('connect',p.name),disabled:cs.killSwitch||cs.health==='retry'},cs.running?'Переключиться':'Подключить'),
-        h('button',{onclick:()=>change('rename',p.name)},'Переименовать'),
-        h('button',{class:'danger',onclick:()=>change('delete',p.name)},'Удалить')));
+        h('button',{'aria-label':'Действия · '+p.name,title:'Действия с профилем',onclick:async()=>{
+          const action=await modal(close=>[h('h3',{},p.name),h('p',{class:'hint'},p.mode),
+            h('div',{class:'modal-actions'},h('button',{onclick:()=>close(null)},'Закрыть'),
+              h('button',{onclick:()=>close('rename')},'Переименовать'),
+              h('button',{class:'danger',onclick:()=>close('delete')},'Удалить'))]);
+          if(action)await change(action,p.name);
+        }},'•••')));
     }
   }).catch(e=>{error.textContent=msg(e)});
   return panel;
@@ -433,6 +453,9 @@ function renderEmpty(){
   const pending=cs.health==='retry';
   const quick=!cs.running&&!cs.killSwitch&&!pending&&saved?.link;
   const problem=h('div',{role:'status'});
+  if(!state.profileProgress&&(state.profileError||cs.error||cs.notice))
+    problem.append(h('p',{class:cs.error?'error':'notice'},state.profileError||cs.error||cs.notice));
+  state.profileError='';
   const resume=async e=>{
     const btn=e.currentTarget;
     btn.disabled=true;btn.textContent='Подключаюсь…';
@@ -451,7 +474,7 @@ function renderEmpty(){
       h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch||pending?'Ожидание перезапуска ядра':quick?
         [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.killSwitch?'TUN + Kill Switch':saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
       h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch||pending?'Управление':quick?'Быстрое подключение':'Подключиться')),
-    problem,profilePanel(cs),
+    problem,state.profileProgress?h('p',{role:'status'},state.profileProgress):profilePanel(cs),
     !!state.servers.length&&h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
     state.servers.length?serverCards():null]);

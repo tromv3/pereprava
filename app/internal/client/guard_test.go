@@ -5,6 +5,44 @@ import (
 	"testing"
 )
 
+func TestProbeCannotUseDirectExceptions(t *testing.T) {
+	link, _ := ParseLink(goodLink)
+	data, err := Config(link, Options{SocksPort: 10880, HTTPPort: 10881, ProbePort: 18999, TUN: true, DirectDomains: []string{"full:www.gstatic.com"}, DirectIPs: []string{"1.1.1.1/32"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Inbounds []struct {
+			Tag, Listen string
+			Port        int
+		}
+		Routing struct {
+			Rules []struct {
+				InboundTag  []string
+				OutboundTag string
+			}
+		}
+	}
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, b := range cfg.Inbounds {
+		if b.Tag == "probe" && b.Listen == "127.0.0.1" && b.Port == 18999 {
+			found = true
+		}
+	}
+	if !found || len(cfg.Routing.Rules) < 3 {
+		t.Fatal("missing loopback probe")
+	}
+	for i, tag := range []string{"proxy", "proxy", "block"} {
+		r := cfg.Routing.Rules[i]
+		if len(r.InboundTag) != 1 || r.InboundTag[0] != "probe" || r.OutboundTag != tag {
+			t.Fatalf("rule %d bypasses probe policy", i)
+		}
+	}
+}
+
 func TestGuardPolicyNoDirectRules(t *testing.T) {
 	l, err := ParseLink(goodLink)
 	if err != nil {

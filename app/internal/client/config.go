@@ -10,6 +10,7 @@ import (
 
 // Options — как работает клиент.
 type Options struct {
+	ProbePort  int // Optional loopback-only inbound, isolated from split routing.
 	KillSwitch bool
 	SocksPort  int  // локальный SOCKS5 на 127.0.0.1
 	HTTPPort   int  // локальный HTTP-прокси на 127.0.0.1, его ставит системный прокси
@@ -90,6 +91,13 @@ func Config(l Link, o Options) ([]byte, error) {
 			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls"}, "routeOnly": true}},
 	}
 	var rules []any
+	if o.ProbePort != 0 {
+		inbounds = append(inbounds, map[string]any{"tag": "probe", "listen": "127.0.0.1", "port": o.ProbePort, "protocol": "http"})
+		rules = append(rules,
+			map[string]any{"inboundTag": []string{"probe"}, "port": "443", "domain": []string{"full:www.gstatic.com"}, "outboundTag": "proxy"},
+			map[string]any{"inboundTag": []string{"probe"}, "port": "443", "ip": []string{"1.1.1.1/32"}, "outboundTag": "proxy"},
+			map[string]any{"inboundTag": []string{"probe"}, "outboundTag": "block"})
+	}
 	var dnsServers []string
 	if o.TUN {
 		var err error
