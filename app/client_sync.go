@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"vless-bridge/internal/client"
+	"vless-bridge/internal/monitor"
 )
 
 const exitAccount = "@exit"
@@ -130,6 +132,8 @@ func (a *App) watchClient(stop <-chan struct{}) {
 	defer tick.Stop()
 	var syncAt, retryAt time.Time
 	var watch linkWatch
+	var pulse monitor.Pulse
+	pulse.Step(time.Now(), monitor.Interfaces(), false)
 	var generation uint64
 	for {
 		resumed := false
@@ -139,6 +143,9 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		case <-resume:
 			resumed = true
 		case <-tick.C:
+		}
+		if signal := pulse.Step(time.Now(), monitor.Interfaces(), resumed); signal != "" && a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "monitor", signal)
 		}
 		cs := &a.client
 		cs.opMu.Lock()

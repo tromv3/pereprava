@@ -1,5 +1,5 @@
 import './style.css';
-import {enabled, configureAlerts, observeAlert, forgetAlert} from './alerts';
+import {enabled, configureAlerts, observeAlert, forgetAlert, watchAlerts, generation, available} from './alerts';
 import {reservePanel} from './reserve';
 import {
   InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole, RecoveryPoints, CreatePoint, RestorePoint, UninstallWithoutBackup,
@@ -364,6 +364,7 @@ function openMonitor(id) {
 }
 
 async function checkHealth(id) {
+  const started=generation();
   const target=state.servers.find(s=>s.id===id);
   if (!target || checking.has(id)) return;
   checking.add(id);
@@ -387,8 +388,8 @@ async function checkHealth(id) {
     if(current) return checkHealth(id);
     return;
   }
-  if(!navigator.onLine && entry.ms==null)
-    entry={level:'unknown',problems:[],warnings:['Компьютер без сети. Состояние VPS неизвестно.']};
+  if(started!==generation() || (!available() && entry.ms==null))
+    entry={level:'unknown',problems:[],warnings:[navigator.onLine?'Сеть изменилась. Ожидается повторная проверка.':'Компьютер без сети. Состояние VPS неизвестно.']};
   recordSample(id,entry);
   try {
     await observeAlert(current,entry);
@@ -403,6 +404,7 @@ async function checkHealth(id) {
   updateHealthViews(id);
 }
 
+let recheck=false;
 async function checkAllHealth() {
   if (state.healthRunning) return;
   state.healthRunning = true;
@@ -415,6 +417,10 @@ async function checkAllHealth() {
   } finally {
     state.healthRunning = false;
     updateSide();
+    if(recheck){
+      recheck=false;
+      if(available())checkAllHealth();
+    }
   }
 }
 
@@ -2508,6 +2514,9 @@ EventsOn('log', (line) => {
     render(h('div', { class: 'error' }, msg(e)));
     return;
   }
+  watchAlerts(()=>{
+    if(state.healthRunning)recheck=true;
+    else checkAllHealth();
+  });
   checkAllHealth();
-  setInterval(checkAllHealth, HEALTH_EVERY_MS);
 })();

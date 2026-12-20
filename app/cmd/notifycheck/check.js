@@ -1,0 +1,35 @@
+import {configureAlerts,observeAlert,watchAlerts,available} from './src/alerts.js';
+async function run(){
+ const server={id:'fixture',name:'TEST '+Date.now()};
+ const probe=window.go.main.Probe;
+ let checks=0;
+ watchAlerts(()=>checks++);
+ await probe.Tick(0,'start');
+ if(!await window.runtime.WindowIsMinimised())throw Error('window not minimised');
+ await configureAlerts(true,[server]);
+ const report={ms:5,installed:true,problems:[],warnings:[],xray:false,level:'fail'};
+ const failed=()=>observeAlert(server,report);
+ const recover=()=>observeAlert(server,{...report,xray:true,level:'ok'});
+ await failed(); await failed(); await failed();
+ await probe.Tick(100,'gap');
+ await probe.Tick(115,'stable');
+ if(checks!==1||!available())throw Error('missed sleep gap');
+ await recover();
+ await failed();
+ await probe.Tick(120,'down');
+ await probe.Tick(135,'down');
+ if(available())throw Error('missing offline signal');
+ await failed(); await failed();
+ await probe.Tick(145,'up');
+ await probe.Tick(160,'stable');
+ if(checks!==2||!available())throw Error('missing network recovery');
+ await failed();
+ if(localStorage.getItem('vps-incident.fixture'))throw Error('stale failure counted');
+ await failed();
+ await probe.Tick(165,'wake');
+ await probe.Tick(180,'stable');
+ if(checks!==3||!await window.runtime.WindowIsMinimised())throw Error('missed resume');
+ await recover();
+ await probe.Result(server.name+' minimised pairs sent',true);
+}
+run().catch(e=>window.go.main.Probe.Result(String(e),false));

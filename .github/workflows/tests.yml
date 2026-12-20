@@ -128,3 +128,7 @@ jobs:
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - run: go vet -tags webkit2_41 ./...
       - run: go test -tags webkit2_41 ./... -count=1
+      - name: Доставка уведомлений в Dunst со свёрнутым окном
+        run: |
+          sudo apt-get install -y -qq dbus-x11 dunst openbox xvfb xauth iproute2 >/dev/null
+          bash ../tests/notify-linux.sh
