@@ -44,6 +44,40 @@ final class ProfileStore {
 
     // Keep the original encrypted slot readable without migrating or copying it.
     String selected() { return preferences.getString("selected", "encrypted"); }
+
+    private static final String HISTORY = "session_history";
+    org.json.JSONArray history() throws Exception {
+        String data = read(HISTORY);
+        return data == null ? new org.json.JSONArray() : new org.json.JSONArray(data);
+    }
+
+    void clearHistory() {
+        synchronized (ProfileStore.class) { preferences.edit().remove(HISTORY).apply(); }
+    }
+
+    // Only the service writes events. Never persist diagnostic text or the profile URL.
+    void event(String kind, String title, long start) {
+        synchronized (ProfileStore.class) {
+            try {
+                org.json.JSONArray rows = history();
+                if (kind.equals("Подключено") && rows.length() > 0) {
+                    org.json.JSONObject last = rows.getJSONObject(rows.length()-1);
+                    if (last.optBoolean("open")) {
+                        rows.put(new org.json.JSONObject().put("at", System.currentTimeMillis())
+                            .put("kind","При запуске обнаружен прерванный сеанс").put("name",last.optString("name")));
+                    }
+                }
+                boolean end = kind.equals("Отключено");
+                long now = System.currentTimeMillis();
+                org.json.JSONObject row = new org.json.JSONObject().put("at",now).put("kind",kind)
+                    .put("name",title).put("open",!end && start>0);
+                if (end) row.put("seconds",Math.max(0,(now-start)/1000));
+                rows.put(row);
+                while (rows.length() > 100) rows.remove(0);
+                preferences.edit().putString(HISTORY,encrypt(rows.toString())).apply();
+            } catch (Exception ignored) { /* Recording must never interrupt the tunnel. */ }
+        }
+    }
     String load() throws Exception { return read(selected()); }
     String read(String slot) throws Exception { return decrypt(preferences.getString(slot, null)); }
     String source() throws Exception { return read("url." + selected()); }

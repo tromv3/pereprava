@@ -222,6 +222,10 @@ export function ScanSNI(arg1, arg2) {
   return window['go']['main']['App']['ScanSNI'](arg1, arg2);
 }
 
+export function SessionHistory(arg1) {
+  return window['go']['main']['App']['SessionHistory'](arg1);
+}
+
 export function SetCountry(arg1, arg2) {
   return window['go']['main']['App']['SetCountry'](arg1, arg2);
 }

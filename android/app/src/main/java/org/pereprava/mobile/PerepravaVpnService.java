@@ -62,6 +62,13 @@ public final class PerepravaVpnService extends VpnService {
     private ParcelFileDescriptor tun;
     private Binding current;
     private String raw;
+    private long startedAt;
+    private String sessionName = "Профиль VPN";
+    private boolean coreLost, internetLost;
+
+    private void event(String kind) {
+        new ProfileStore(this).event(kind, sessionName, startedAt);
+    }
     private SplitRules split;
     private int attempts;
     private int mtu;
@@ -136,6 +143,13 @@ public final class PerepravaVpnService extends VpnService {
             updateStatus("Подготовка VPN");
             ProfileStore store = new ProfileStore(this);
             raw = store.load();
+            sessionName = "Профиль VPN";
+            try {
+                String title = store.alias(store.selected());
+                if (title == null) title = java.net.URI.create(raw).getFragment();
+                if (title != null && !title.trim().isEmpty() && !title.contains("://") && !title.contains("pp1="))
+                    sessionName = title.replaceAll("\\p{Cntrl}", " ").substring(0, Math.min(42,title.length()));
+            } catch (Exception ignored) {}
             mtu = MobileCoreConfig.checkedMtu(savedMtu(this));
             comparison = "";
             split = new SplitStore(this).load();
@@ -206,6 +220,7 @@ public final class PerepravaVpnService extends VpnService {
     }
 
     private void failStart() {
+        event("Не удалось подключиться");
         closeTunnel();
         updateStatus("VPN не запущен: проверьте AAR, разрешение и IPv4 профиля");
         stopSelf();
@@ -397,6 +412,11 @@ public final class PerepravaVpnService extends VpnService {
                     if (!running) {
                         running = true;
                         runningSince = SystemClock.uptimeMillis();
+                        if (startedAt == 0) {
+                            startedAt = System.currentTimeMillis();
+                            event("Подключено");
+                        } else if (coreLost) event("Ядро восстановлено");
+                        coreLost = false;
                         if (trial != null) trial.ready();
                         updateStatus(attempts > 0 ? "Ядро восстановлено; проверьте связь"
                             : "Ядро запущено. Доступ в интернет проверяется отдельно.");
@@ -496,6 +516,8 @@ public final class PerepravaVpnService extends VpnService {
         }
 
         void applyResult(int passed) {
+            if (passed == 0 && !internetLost) { internetLost = true; event("Нет ответа по HTTPS"); }
+            if (passed > 0 && internetLost) { internetLost = false; event("Связь восстановлена"); }
             if (recovery.record(passed) && attempts < 3) {
                 failed();
                 return;
@@ -528,6 +550,7 @@ public final class PerepravaVpnService extends VpnService {
         void failed() {
             if (destroyed || current != this) return;
             if (tun == null) { failStart(); return; }
+            if (startedAt > 0 && !coreLost) { coreLost = true; event("Сбой ядра"); }
             detach();
             if (trial != null) {
                 trial.cancel("Сбой ядра при MTU " + mtu + ".");
@@ -550,6 +573,9 @@ public final class PerepravaVpnService extends VpnService {
     }
 
     private void closeTunnel() {
+        if (startedAt > 0) event("Отключено");
+        startedAt = 0;
+        coreLost = internetLost = false;
         session++;
         worker.removeCallbacks(sync);
         syncMessage = "";

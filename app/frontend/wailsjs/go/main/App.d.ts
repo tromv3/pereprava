@@ -113,6 +113,8 @@ export function SaveServer(arg1:main.ServerInput):Promise<main.ServerView>;
 
 export function ScanSNI(arg1:string,arg2:string):Promise<any>;
 
+export function SessionHistory(arg1:boolean):Promise<any>;
+
 export function SetCountry(arg1:string,arg2:string):Promise<any>;
 
 export function SetSNI(arg1:string,arg2:string,arg3:boolean):Promise<any>;

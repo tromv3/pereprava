@@ -136,7 +136,7 @@ func (a *App) ClientProfile(action, name, value string) error {
 			if req.feed.Source != "" {
 				req.Link = req.feed.Source
 			}
-			return a.connectProfile(req)
+			return a.connectProfile(req, name)
 		default:
 			return errors.New("Неизвестное действие")
 		}

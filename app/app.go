@@ -72,6 +72,7 @@ type conn struct {
 
 // App — методы, доступные интерфейсу.
 type App struct {
+	journal   sessionJournal
 	lifecycle sync.Mutex
 	ctx       context.Context
 	store     *store.Store
@@ -101,6 +102,7 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.store = s
+	a.loadJournal()
 	a.cache = xraydist.Cache{Dir: filepath.Join(s.Dir(), "cache")}
 	a.restoreProxyAfterCrash()
 	a.client.stop = make(chan struct{})
@@ -112,6 +114,7 @@ func (a *App) shutdown(ctx context.Context) {
 		close(a.client.stop)
 	}
 	a.client.opMu.Lock()
+	a.recordSession("end", "")
 	a.client.generation++
 	a.client.runner.Stop()
 	a.releaseGuard()

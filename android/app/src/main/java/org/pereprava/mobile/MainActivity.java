@@ -86,6 +86,31 @@ public class MainActivity extends Activity {
         button.setStateListAnimator(null);
     }
 
+    private void showHistory() {
+        android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle("История подключений").setNegativeButton("Закрыть",null);
+        try {
+            org.json.JSONArray rows = store.history();
+            StringBuilder text = new StringBuilder("Последние 100 событий на этом устройстве. Сайты и ссылки не записываются.");
+            if (rows.length()==0) text.append("\n\nПодключений пока нет.");
+            java.text.DateFormat fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM);
+            for (int i=rows.length()-1;i>=0;i--) {
+                org.json.JSONObject row = rows.getJSONObject(i);
+                text.append("\n\n").append(row.getString("kind"));
+                if (row.has("seconds")) {
+                    long seconds=row.getLong("seconds");
+                    text.append(" · ").append(seconds/60).append(" мин ").append(seconds%60).append(" с");
+                }
+                text.append("\n").append(row.getString("name")).append(" · ").append(fmt.format(new java.util.Date(row.getLong("at"))));
+            }
+            dialog.setMessage(text);
+        } catch (Exception e) { dialog.setMessage("Не удалось прочитать историю."); }
+        dialog.setNeutralButton("Очистить историю",(d,w)->new android.app.AlertDialog.Builder(this)
+            .setTitle("Очистить историю?").setMessage("Записи на этом устройстве будут удалены. Подключение сохранится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(a,b)->store.clearHistory()).show());
+        dialog.show();
+    }
+
     private void showPage(int index) {
         selected = index;
         getSystemService(android.view.inputmethod.InputMethodManager.class)
@@ -112,7 +137,9 @@ public class MainActivity extends Activity {
         if (!previousSync.equals(sync)) { previousSync = sync; refresh(); }
         if (!sync.isEmpty()) state += "\n" + sync;
         boolean starting = !active && (state.startsWith("Подготовка") || state.startsWith("Запуск"));
-        String title = active ? "Туннель открыт" : starting ? "Подключение…" : "VPN выключен";
+        String title = active ? (state.startsWith("Сбой") || state.startsWith("Восстановление") ||
+            state.startsWith("Не удалось") ? "Проверьте связь" : "Туннель открыт") :
+            starting ? "Подключение…" : "Нет подключения";
         if (!title.contentEquals(headline.getText())) headline.setText(title);
         if (!state.contentEquals(vpnStatus.getText())) vpnStatus.setText(state);
         String info = hasProfile ? profileName + "   ·   MTU " +
@@ -176,15 +203,21 @@ public class MainActivity extends Activity {
         }
         root.addView(nav);
         LinearLayout home = column(bodies[0], 0xff102f43);
-        label(home, "П Е Р Е П Р А В А    /    VPN", 12, 0xff82e7cc);
-        home.addView(new BridgeArt(this), new LinearLayout.LayoutParams(-1, dp(112)));
+        label(home, "МОЁ ПОДКЛЮЧЕНИЕ", 12, 0xff82e7cc);
+        home.addView(new BridgeArt(this), new LinearLayout.LayoutParams(-1, dp(78)));
         headline = label(home, "", 26, -1);
         vpnStatus = label(home, "", 16, 0xffd0e3ef);
         details = label(home, "", 14, 0xff82e7cc);
         quickPick = new Button(this);
         quickPick.setText("Выбрать профиль");
         style(quickPick,PAPER,INK);
-        home.addView(quickPick);
+        LinearLayout shortcuts = column(bodies[0], card);
+        shortcuts.addView(quickPick);
+        Button history = new Button(this);
+        history.setText("История подключений");
+        style(history,card,INK);
+        shortcuts.addView(history);
+        history.setOnClickListener(v -> showHistory());
         quickPick.setOnClickListener(v -> pickProfile());
         LinearLayout profile = column(bodies[1], card);
         status = label(profile, "", 16, INK);
@@ -270,9 +303,6 @@ public class MainActivity extends Activity {
                 }).show();
         });
         disconnect = new Button(this); disconnect.setText("Отключить VPN"); home.addView(disconnect);
-        LinearLayout shortcuts = column(bodies[0], card);
-        label(shortcuts, "Сайт не открывается?", 20, INK);
-        label(shortcuts, "Проверьте доступ через VPN, внешний IP и размер пакетов.", 15, INK);
         Button tests = new Button(this);
         tests.setText("Открыть диагностику");
         shortcuts.addView(tests);

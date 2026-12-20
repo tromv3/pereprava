@@ -1,4 +1,5 @@
 import './style.css';
+import {enabled, configureAlerts, observeAlert, forgetAlert} from './alerts';
 import {reservePanel} from './reserve';
 import {
   InstallSubscriptions, SubscriptionPanel, Reserve, ChangeRole, RecoveryPoints, CreatePoint, RestorePoint, UninstallWithoutBackup,
@@ -6,7 +7,7 @@ import {
   ListServers, ListUsers, QRCode, RemoveExit, RemoveUser, SaveServer, ScanSNI, SetSNI, Status, TrustServer, Uninstall, UpdateExitSNI, InterfacePlan, InterfaceState, InterfaceTrial, InterfaceConfirm, InterfaceReset,
   CloseExit, InspectBackup, ListDirect, MigrateUsers, OpenExit, RemoveDirect, ResetUserTraffic, RestoreBackup, SetCountry, SetUserEnabled, SetUserLimit,
   LatestXray, UpdateGeodata, UpdateTool, UpdateXray, UseExit,
-  ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState, ClientProcesses, ClientProfiles, ClientProfile,
+  SessionHistory, ClientConnect, ClientDisconnect, ClientEnableTUN, ClientState, ClientProcesses, ClientProfiles, ClientProfile,
   ChooseGeoFiles, ChooseXrayFile, ImportXray, UpdateGeodataFromFiles, UpdateXrayFromFile,
 } from '../wailsjs/go/main/App';
 import { ClipboardSetText, EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime';
@@ -294,6 +295,7 @@ function recordSample(id, report) {
 
 function forgetSamples(id) {
   delete state.health[id];
+  try {forgetAlert(id)} catch {}
   try { localStorage.removeItem(historyKey(id)); } catch {}
 }
 
@@ -379,11 +381,24 @@ async function checkHealth(id) {
         ? 'ключ сервера изменился, подключение остановлено: откройте сервер, чтобы узнать подробности'
         : 'Не удалось подключиться по SSH. Проверьте сеть и данные входа в настройках сервера.'] };
   }
-  checking.delete(id);
   const current=state.servers.find(s=>s.id===id);
-  if (!current) return;
-  if(current.host!==target.host || current.port!==target.port || current.fingerprint!==target.fingerprint) return checkHealth(id);
+  if (!current || current.host!==target.host || current.port!==target.port || current.fingerprint!==target.fingerprint) {
+    checking.delete(id);
+    if(current) return checkHealth(id);
+    return;
+  }
+  if(!navigator.onLine && entry.ms==null)
+    entry={level:'unknown',problems:[],warnings:['Компьютер без сети. Состояние VPS неизвестно.']};
   recordSample(id,entry);
+  try {
+    await observeAlert(current,entry);
+  }catch{
+    state.alertError='Не удалось отправить уведомление. Проверьте разрешения системы.';
+    const box=document.querySelector('.alert-feedback');
+    if(box)box.textContent=state.alertError;
+  }
+  checking.delete(id);
+  if(!state.servers.some(s=>s.id===id))return;
   state.health[id] = { ...entry, at: new Date() };
   updateHealthViews(id);
 }
@@ -412,13 +427,13 @@ function updateSide() {
     replacement.scrollTop=top;
   }
   const bad = state.servers.filter((s) => state.health[s.id]?.level === 'fail').length;
-  WindowSetTitle(bad ? `Переправа — проблемы: ${bad}` : 'Переправа');
+  WindowSetTitle(bad && (enabled()||state.view==='admin') ? `Переправа — проблемы: ${bad}` : 'Переправа');
 }
 
 function updateHealthViews(id) {
   document.querySelectorAll('[data-monitor]').forEach(el=>{if(el.dataset.monitor===id) el.replaceWith(monitorBody(id));});
   updateSide();
-  if(state.view==='empty')document.querySelector('.server-cards')?.replaceWith(serverCards());
+  if(state.view==='admin')document.querySelector('.server-cards')?.replaceWith(serverCards());
   document.querySelectorAll(`[data-health="${id}"]`).forEach((el) => el.replaceWith(healthNotice(id)));
 }
 
@@ -458,9 +473,10 @@ function renderSide() {
   const running=[...operations.values()].flatMap(list=>[...list.values()]).filter(o=>o.running).length;
   const item=(view,label,symbol,onclick,badge)=>h('button',{class:'nav-item'+(state.view===view?' selected':''),onclick},
     icon(symbol),label,badge&&h('small',{},badge));
-  if(!state.servers.length&&!running)return h('aside',{class:'side'},h('h1',{},icon('mark'),'Переправа'),
-    h('nav',{'aria-label':'Главное меню'},item('empty','Обзор','home',goHome),item('client','Подключение','client',openClient)),
-    h('div',{class:'side-foot'},h('button',{class:'link-btn',onclick:()=>openForm(null)},'Добавить VPS')));
+  if(['empty','history','client'].includes(state.view))return h('aside',{class:'side'},h('h1',{},icon('mark'),'Переправа'),
+    h('nav',{'aria-label':'Главное меню'},item('empty','Главная','home',goHome),
+      item('history','История','copies',showHistory),item('client','Подключение','client',openClient)),
+    h('div',{class:'side-foot'},item('admin','Управление VPS','jobs',showAdmin,running?String(running):'')));
   const servers=h('div',{class:'server-list'});
   const search=h('input',{type:'search',placeholder:'Имя или адрес',value:state.query||'','aria-label':'Поиск сервера'});
   const populate=()=>{
@@ -476,8 +492,8 @@ function renderSide() {
   search.oninput=populate; populate();
   return h('aside',{class:'side'},h('h1',{},icon('mark'),'Переправа'),
     h('nav',{'aria-label':'Главное меню'},
-      item('empty','Обзор','home',goHome),
-      item('client','Подключение','client',openClient,state.client?.running?'Вкл.':''),
+      item('empty','На главную','home',goHome),
+      item('admin','Управление VPS','client',showAdmin),
       item('jobs','Операции','jobs',showJobs,running?String(running):''),
       item('copies','Копии','copies',()=>showCopies())),
     h('div',{class:'side-label'},'Серверы',h('button',{class:'link-btn',title:'Добавить сервер','aria-label':'Добавить сервер',onclick:()=>openForm(null)},'+')),
@@ -557,6 +573,57 @@ function profilePanel(cs){
   return panel;
 }
 
+function showHistory() {
+  state.view='history';state.selected=null;
+  const rows=h('div',{class:'panel timeline'});
+  const labels={start:'Подключено',end:'Отключено',interrupted:'Предыдущий сеанс прерван · обнаружено при запуске',
+    offline:'Нет ответа по HTTPS',crash:'Сбой ядра',retry:'Переподключение',recovered:'Связь восстановлена',restarted:'Ядро перезапущено',failed:'Не удалось подключиться'};
+  const clear=h('button',{onclick:async()=>{
+    if(await confirmDialog('Очистить историю?','Записи на этом компьютере будут удалены. Подключение сохранится.','Очистить')) load(true);
+  }},'Очистить историю');
+  async function load(remove=false){
+    try{
+      const data=await SessionHistory(remove);
+      const events=data.events||[];
+      clear.disabled=!events.length&&!data.unavailable;
+      rows.replaceChildren();
+      if(data.unavailable)rows.append(h('p',{class:'error'},'Не удалось прочитать или сохранить историю.'));
+      if(!events.length&&!data.unavailable)rows.append(h('p',{class:'hint'},'Подключений пока нет.'));
+      for(const row of events.reverse()){
+        const seconds=Math.max(0,Math.floor((row.at-row.start)/1000));
+        const duration=row.kind==='end'?' · '+Math.floor(seconds/60)+' мин '+seconds%60+' с':'';
+        const level=['start','recovered','restarted'].includes(row.kind)?'ok':row.kind==='end'?'none':'warn';
+        rows.append(h('div',{class:'point-row'},h('div',{},h('b',{},h('span',{class:'dot dot-'+level}),labels[row.kind]+duration),
+          h('small',{},row.name)),h('time',{},new Date(row.at).toLocaleString('ru-RU'))));
+      }
+    }catch{rows.textContent='Не удалось открыть историю.'}
+  }
+  render([h('div',{class:'page-title'},h('h2',{},'История подключений'),clear),
+    h('p',{class:'subtitle'},'Последние 100 событий на этом устройстве. Сайты и ссылки не записываются.'),rows]);
+  load();
+}
+
+function showAdmin(){
+  state.view='admin';state.selected=null;
+  const feedback=h('p',{role:'status',class:'hint alert-feedback'},state.alertError||'');
+  const toggle=h('input',{type:'checkbox',checked:enabled(),onchange:async()=>{
+    toggle.disabled=true;
+    try{
+      await configureAlerts(toggle.checked,state.servers);
+      state.alertError='';feedback.textContent=toggle.checked?'Уведомления включены.':'Уведомления отключены.';
+    }catch(e){toggle.checked=enabled();feedback.textContent=msg(e)}
+    finally{toggle.disabled=false}
+  }});
+  render([h('h2',{},'Управление VPS'),
+    h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
+      !!state.servers.length&&h('button',{class:'link-btn',onclick:()=>openMonitor(state.servers.find(s=>state.health[s.id]?.level==='fail')?.id||state.servers[0].id)},'Мониторинг'),
+      h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
+    serverCards(),
+    h('section',{class:'panel'},h('label',{class:'row'},toggle,'Уведомлять о сбоях VPS и восстановлении'),
+      h('p',{class:'hint'},'После двух проверок с одной проблемой. Проверяем каждые 5 минут, пока приложение запущено.'),
+      feedback)]);
+}
+
 function renderEmpty(){
   const cs=state.client||{};
   const saved=cs.saved;
@@ -578,17 +645,21 @@ function renderEmpty(){
       btn.disabled=false;btn.textContent='Быстрое подключение';
     }
   };
-  render([h('h2',{},'Обзор'),h('p',{class:'subtitle'},'Этот компьютер и ваши серверы'),
-    h('div',{class:'connection-summary'},icon('client'),h('div',{},
+  const stop=async e=>{
+    e.currentTarget.disabled=true;
+    try{ await ClientDisconnect();await refreshClient();if(state.view==='empty')renderEmpty(); }
+    catch(err){problem.textContent=msg(err);if(state.view==='empty')document.querySelector('.connection-summary button').disabled=false}
+  };
+  const active=cs.running||cs.killSwitch||pending;
+  const mode=cs.tun?'Весь трафик':cs.systemProxy?'Системный прокси':'Локальный прокси';
+  render([h('h2',{},'Переправа'),
+    h('div',{class:'connection-summary'},icon('mark'),h('div',{},
+      h('span',{class:'family-label'},'МОЁ ПОДКЛЮЧЕНИЕ'),
       h('strong',{},pending?'Переподключение':cs.running&&cs.health==='offline'?'Нет ответа по HTTPS':cs.killSwitch?(cs.running?'TUN · Kill Switch включён':'Kill Switch · сеть заблокирована'):cs.running?'Подключено':'Нет подключения'),
-      h('small',{},cs.running?(cs.name||cs.host):cs.killSwitch||pending?'Ожидание перезапуска ядра':quick?
+      h('small',{},cs.running?[(cs.name||'Профиль VPN'),mode].join(' · '):cs.killSwitch||pending?'Ожидание перезапуска ядра':quick?
         [(state.servers.find(s=>s.id===saved.serverId)?.name|| (saved.link.startsWith('https://')?'Подписка':'Последний профиль')),saved.killSwitch?'TUN + Kill Switch':saved.tun?'TUN':saved.systemProxy?'Системный прокси':'Локальный прокси'].join(' · '):'VPN на этом компьютере выключен')),
-      h('button',{class:'primary',onclick:quick?resume:openClient},cs.running||cs.killSwitch||pending?'Управление':quick?'Быстрое подключение':'Подключиться')),
-    problem,state.profileProgress?h('p',{role:'status'},state.profileProgress):profilePanel(cs),
-    !!state.servers.length&&h('div',{class:'page-title'},h('h3',{},'Серверы · '+state.servers.length),
-      h('button',{class:'link-btn',onclick:()=>openMonitor(state.servers.find(s=>state.health[s.id]?.level==='fail')?.id||state.servers[0].id)},'Мониторинг'),
-      h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
-    state.servers.length?serverCards():null]);
+      h('button',{class:'primary',onclick:active?stop:quick?resume:openClient},active?(cs.killSwitch?'Отключить VPN и снять блокировку':'Отключиться'):quick?'Быстрое подключение':'Подключиться')),
+    problem,state.profileProgress?h('p',{role:'status'},state.profileProgress):profilePanel(cs)]);
 }
 
 function showJobs(){
@@ -792,7 +863,7 @@ async function removeServer(server) {
   await DeleteServer(server.id);
   forgetSamples(server.id);
   await refreshServers();
-  goHome();
+  showAdmin();
 }
 
 // Результат exitctl reach: связь между двумя серверами из списка.
@@ -2380,7 +2451,10 @@ function renderClient() {
         dnsServers: dnsInput.value.trim(),
         directSites: sitesInput.value.trim(), directApps: appsInput.value.trim(),
       });
-      await openClient();
+      await refreshClient();
+      if(state.view==='client'){
+        if(state.client?.running)goHome();else renderClient();
+      }
     } catch (e) {
       showError(e);
       connectBtn.disabled = false;
@@ -2415,6 +2489,7 @@ EventsOn('client', async () => {
   await refreshClient();
   if (state.view === 'client') renderClient();
   else if(state.view==='empty')renderEmpty();
+  else if(state.view==='history')showHistory();
   else updateSide();
 });
 

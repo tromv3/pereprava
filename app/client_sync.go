@@ -181,6 +181,11 @@ func (a *App) watchClient(stop <-chan struct{}) {
 		notify := cs.health != health
 		cs.health = health
 		cs.mu.Unlock()
+		if online {
+			a.recordSession("recovered", "")
+		} else {
+			a.recordSession("offline", "")
+		}
 		cs.opMu.Unlock()
 		if notify {
 			a.emitClientState()
@@ -205,10 +210,13 @@ func (a *App) retryStopped(id uint64) {
 	}
 	if err := a.clientConnectLocked(cs.running, true); err != nil {
 		a.repairFailure(err)
+	} else {
+		a.recordSession("restarted", "")
 	}
 }
 
 func (a *App) repairFailure(err error) {
+	a.recordSession("retry", "")
 	cs := &a.client
 	if cs.guard != nil {
 		a.guardFailure(err)

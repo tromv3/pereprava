@@ -222,11 +222,21 @@ func (a *App) ClientConnect(req ClientRequest) error {
 	cs := &a.client
 	cs.opMu.Lock()
 	defer cs.opMu.Unlock()
-	return a.connectProfile(req)
+	return a.connectProfile(req, "")
 }
 
-func (a *App) connectProfile(req ClientRequest) error {
+func (a *App) connectProfile(req ClientRequest, label string) (result error) {
 	cs := &a.client
+	defer func() {
+		if result != nil {
+			a.recordSession("failed", label)
+			return
+		}
+		if label == "" {
+			label = cs.name
+		}
+		a.recordSession("start", label)
+	}()
 	if cs.guard != nil {
 		return errors.New("сначала отключите действующий Kill Switch")
 	}
@@ -297,6 +307,10 @@ func (a *App) switchClientLocked(next ClientRequest) error {
 		return errors.New("Не удалось запустить ни новый, ни прежний профиль. Повторим запуск прежнего автоматически.")
 	}
 	restored := checkRoute(cs.probePort)
+	a.recordSession("retry", "")
+	if restored {
+		a.recordSession("recovered", "")
+	}
 	cs.mu.Lock()
 	if restored {
 		cs.health = "online"
@@ -420,9 +434,11 @@ func (a *App) startClientLocked(req ClientRequest, refreshing, verify bool) erro
 			return
 		}
 		now := time.Now()
+		a.recordSession("crash", "")
 		if cs.lastCrash.IsZero() || now.Sub(cs.lastCrash) >= time.Minute {
 			cs.lastCrash = now
 			if restartErr := a.clientConnectLocked(req, true); restartErr == nil {
+				a.recordSession("restarted", "")
 				cs.mu.Lock()
 				cs.notice = "Xray перезапущен после сбоя. Проверьте доступ к интернету."
 				cs.mu.Unlock()
@@ -435,6 +451,7 @@ func (a *App) startClientLocked(req ClientRequest, refreshing, verify bool) erro
 		cs.mu.Lock()
 		if cs.guard == nil {
 			cs.running = ClientRequest{}
+			a.recordSession("end", "")
 		}
 		cs.notice = ""
 		cs.err = "Xray завершился сам; VPN не защищает трафик: " + fmt.Sprint(err)
@@ -517,6 +534,7 @@ func (a *App) ClientDisconnect() {
 }
 
 func (a *App) clientDisconnectLocked() {
+	a.recordSession("end", "")
 	a.client.generation++
 	a.client.runner.Stop()
 	a.releaseGuard()

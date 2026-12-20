@@ -100,7 +100,11 @@ func TestLocalXrayRecovery(t *testing.T) {
 		}
 	}
 	defer a.ClientDisconnect()
+	// Use the isolated executable instead of installing the desktop distribution.
 	start()
+	cs.opMu.Lock()
+	a.recordSession("start", "Test")
+	cs.opMu.Unlock()
 	check("start")
 	if host := os.Getenv("PP_TEST_EXIT_HOST"); live && host != "" {
 		first, _ := client.ParseLink(req.Link)
@@ -230,6 +234,17 @@ func TestLocalXrayRecovery(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if cs.runner.Running() {
 		t.Fatal("manual stop triggered recovery")
+	}
+	cs.opMu.Lock()
+	defer cs.opMu.Unlock()
+	seen := map[string]bool{}
+	for _, row := range a.journal.rows {
+		seen[row.Kind] = true
+	}
+	for _, kind := range []string{"start", "retry", "restarted", "crash", "end"} {
+		if !seen[kind] {
+			t.Errorf("missing session event %s", kind)
+		}
 	}
 }
 

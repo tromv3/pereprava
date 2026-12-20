@@ -4,7 +4,11 @@ const {chromium}=require('playwright-core');
 try{const p=await browser.newPage();p.setDefaultTimeout(3000);const errors=[];p.on('pageerror',e=>errors.push(e.message));
 await p.route('http://localhost/**',r=>r.fulfill({contentType:'text/html',body:'<div id="app"></div>'}));await p.goto('http://localhost/');
 await p.evaluate(()=>{
-window.runtime=new Proxy({},{get:()=>()=>{}});
+window.alerts=[];
+window.runtime=new Proxy({},{get:(_,key)=>async arg=>{
+ if(key==='RequestNotificationAuthorization')return true;
+ if(key==='SendNotification')window.alerts.push(arg);
+}});
 window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
@@ -16,6 +20,10 @@ Health:id=>{
 },
 ClientState:()=>({running:!!window.switchTest,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
 ClientDisconnect:()=>{window.locked=false},
+SessionHistory:clear=>{
+ if(clear)window.cleared=true;
+ return {events:window.cleared?[]:[{at:65000,start:1000,kind:'end',name:'Профиль семьи'}]};
+},
 ClientProfiles:()=>window.savedProfiles||[],
 ClientProfile:(action,name,value)=>{
  if(action==='save')window.savedProfiles=[{name:value,mode:'TUN',favorite:false}];
@@ -39,6 +47,15 @@ await p.addStyleTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.css'))});
 await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
 const click=t=>p.getByText(t,{exact:true}).first().click();
 await p.setViewportSize({width:860,height:650});
+await p.getByText('Быстрое подключение').waitFor();
+assert.equal(await p.locator('.server-card,.server-item').count(),0);
+await click('История');
+await p.getByText('Отключено · 1 мин 4 с').waitFor();
+await click('Очистить историю');await click('Очистить');
+await p.getByText('Подключений пока нет.').waitFor();
+await click('Управление VPS');
+await p.getByRole('checkbox',{name:/Уведомлять/}).check();
+await p.getByText('Уведомления включены.').waitFor();
 await p.locator('.server-card').first().waitFor();
 await click('Мониторинг');
 await p.getByText('23%',{exact:true}).waitFor();
@@ -47,14 +64,28 @@ await p.getByText('42 мс',{exact:true}).waitFor();
 await p.evaluate(()=>window.down='a');
 await click('Проверить сейчас');
 await p.getByText(/Не удалось подключиться по SSH/).first().waitFor();
+assert.equal(await p.evaluate(()=>window.alerts.length),0);
+await click('Проверить сейчас');
+await p.waitForFunction(()=>window.alerts.length===1);
+await click('Проверить сейчас');
+assert.equal(await p.evaluate(()=>window.alerts.length),1);
 await p.evaluate(()=>window.down='');
 await click('Проверить сейчас');
-await p.getByText(/2 из 3/).waitFor();
+await p.getByText(/2 из 5/).waitFor();
+await p.waitForFunction(()=>window.alerts.length===2);
 await p.getByText(/Сбои и изменения статуса · 2/).waitFor();
+await p.evaluate(()=>{window.down='a';Object.defineProperty(navigator,'onLine',{configurable:true,value:false})});
+await click('Проверить сейчас');
+await p.getByText(/Компьютер без сети/).waitFor();
+await click('Проверить сейчас');
+assert.equal(await p.evaluate(()=>window.alerts.length),2);
+await p.evaluate(()=>{window.down='';delete navigator.onLine});
+await click('Проверить сейчас');
 assert(!await p.evaluate(()=>localStorage.getItem('vps-checks.a').includes('primary.test')));
 await p.getByLabel('Сервер мониторинга').selectOption('b');
 assert.equal(await p.getByText('monitor-exit').count(),0);
 await click('Закрыть');
+await click('На главную');
 await click('Сохранить последнее…');await p.getByLabel('Имя профиля').fill('Дом');await click('Сохранить');
 await p.getByLabel('В избранное · Дом').click();
 await p.getByLabel('Убрать из избранного · Дом').waitFor();
@@ -80,6 +111,7 @@ await p.getByText('Сеть заблокирована',{exact:true}).waitFor();
 assert.equal(await p.evaluate(()=>window.quick.killSwitch),true);
 await click('Отключить VPN и снять блокировку');
 await p.waitForFunction(()=>window.locked===false);
+await click('Управление VPS');
 await p.locator('.server-item').filter({hasText:'Offline'}).click();
 await p.getByText(/SSH unavailable/).first().waitFor();
 await click('Убрать из списка');await click('Убрать');
