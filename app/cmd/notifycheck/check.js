@@ -4,6 +4,11 @@ async function run(){
  const probe=window.go.main.Probe;
  let checks=0;
  watchAlerts(()=>checks++);
+ const confirm=async expected=>{
+   // Native events and binding results are delivered asynchronously.
+   for(let i=0;i<5 && checks<expected;i++)await probe.Wait();
+   if(checks!==expected||!available())throw Error('checks='+checks+' expected='+expected+' network='+navigator.onLine+' available='+available());
+ };
  await probe.Tick(0,'start');
  if(!await window.runtime.WindowIsMinimised())throw Error('window not minimised');
  await configureAlerts(true,[server]);
@@ -13,7 +18,7 @@ async function run(){
  await failed(); await failed(); await failed();
  await probe.Tick(100,'gap');
  await probe.Tick(115,'stable');
- if(checks!==1||!available())throw Error('missed sleep gap');
+ await confirm(1);
  await recover();
  await failed();
  await probe.Tick(120,'down');
@@ -22,13 +27,14 @@ async function run(){
  await failed(); await failed();
  await probe.Tick(145,'up');
  await probe.Tick(160,'stable');
- if(checks!==2||!available())throw Error('missing network recovery');
+ await confirm(2);
  await failed();
  if(localStorage.getItem('vps-incident.fixture'))throw Error('stale failure counted');
  await failed();
  await probe.Tick(165,'wake');
  await probe.Tick(180,'stable');
- if(checks!==3||!await window.runtime.WindowIsMinimised())throw Error('missed resume');
+ await confirm(3);
+ if(!await window.runtime.WindowIsMinimised())throw Error('missed resume');
  await recover();
  await probe.Result(server.name+' minimised pairs sent',true);
 }

@@ -25,6 +25,8 @@ type Probe struct {
 	pulse monitor.Pulse
 }
 
+func (p *Probe) Wait() { time.Sleep(500 * time.Millisecond) }
+
 func (p *Probe) Tick(seconds int, phase string) (string, error) {
 	time.Sleep(time.Second)
 	network := "online"
@@ -46,6 +48,7 @@ func (p *Probe) Tick(seconds int, phase string) (string, error) {
 		network = ""
 	}
 	signal := p.pulse.Step(time.Unix(1000+int64(seconds), 0), network, phase == "wake")
+	fmt.Println("tick", seconds, phase, signal)
 	if signal != "" {
 		runtime.EventsEmit(p.ctx, "monitor", signal)
 	}
