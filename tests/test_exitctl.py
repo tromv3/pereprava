@@ -506,7 +506,20 @@ expect("провал проверки выходов: откат, ни API, ни
 mode["test_rc"] = 0
 
 # --- exitctl health
-real = {k: getattr(ex, k) for k in ("can_connect", "cert_report", "exits_health", "probe_tls", "resolve_ipv4")}
+real = {k: getattr(ex, k) for k in ("can_connect", "cert_report", "exits_health", "probe_tls", "resolve_ipv4",
+                                   "cpu_sample", "status_report")}
+# Keep network assertions independent of the runner's load. Resource thresholds
+# are covered separately by Monitor in test_sni_reserve.py.
+def healthy_resources():
+    return dict(real["status_report"](), memory={"total":100, "available":60}, disk={"total":100, "free":70})
+
+ex.status_report = healthy_resources
+samples = iter(range(1, 10000))
+def normal_cpu():
+    n = next(samples)
+    return 100 * n, 80 * n
+
+ex.cpu_sample = normal_cpu
 ex.can_connect = lambda h: True
 ex.cert_report = lambda d: {"domain": d, "ok": True, "days_left": 60, "error": None}
 ex.exits_health = lambda e: [{"name": o["tag"][5:], "ok": True, "ms": 10} for o in ex.exits_list(e)]

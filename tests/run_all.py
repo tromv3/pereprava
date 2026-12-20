@@ -24,6 +24,9 @@ def main():
         print(f'{"OK    " if ok else "ОШИБКА"} {name} ({time.time() - t0:.0f} с)')
         if not ok:
             failed.append(name)
+            for line in r.stdout[:-4000].splitlines():
+                if line.startswith("ОШИБКА"):
+                    print(line[:2000])
             print(r.stdout[-4000:])
             print(r.stderr[-4000:])
     print("Все тесты прошли." if not failed else "Упали: " + ", ".join(failed))
