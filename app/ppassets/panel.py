@@ -101,7 +101,8 @@ def publish(cfg, user, action, data):
 def sync(cfg):
     reports = {}
     failed = []
-    for path in sorted((ROOT / "private").glob("*.state")):
+    paths = sorted((ROOT / "private").glob("*.state"))
+    for path in paths:
         name = load(path)["Account"]
         kind = name == "@exit"
         try:
@@ -110,7 +111,19 @@ def sync(cfg):
             publish(cfg, name, "sync", reports[kind])
         except (Failure, subprocess.TimeoutExpired):
             failed.append(name)
-    write(ROOT / "private/sync.json", json.dumps({"checked": int(time.time()), "failed": failed}).encode())
+    check = ROOT / "private/sync.json"
+    now = int(time.time())
+    last_success = None
+    if paths and not failed:
+        last_success = now
+    elif paths and check.exists():
+        try:
+            previous = load(check)
+            last_success = previous.get("lastSuccess")
+        except (OSError, ValueError, AttributeError):
+            pass  # A damaged status file must not block publication.
+    write(check, json.dumps({"checked": now, "failed": failed, "total": len(paths),
+                             "lastSuccess": last_success}).encode())
 
 
 def unit(name, text):

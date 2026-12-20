@@ -83,6 +83,25 @@ class Panel(unittest.TestCase):
             self.assertNotIn(source,json.dumps(info))
             self.assertNotIn('pp1=',json.dumps(info))
 
+    def test_sync_results(self):
+        check = pp.ROOT / 'private/sync.json'
+        pp.sync(self.cfg)
+        self.assertIsNone(pp.load(check)['lastSuccess'])
+        for name in ['alice', 'bob']:
+            pp.write(pp.state_path(name), json.dumps({'Account':name}).encode())
+        with patch.object(pp, 'report'), patch.object(pp, 'publish') as publish, \
+                patch.object(pp.time, 'time', side_effect=[100, 200, 300]):
+            pp.sync(self.cfg)
+            self.assertEqual(pp.load(check)['lastSuccess'], 100)
+            publish.side_effect = [None, pp.Failure('offline')]
+            pp.sync(self.cfg)
+            result = pp.load(check)
+            self.assertEqual((result['lastSuccess'], result['checked'], result['total'], len(result['failed'])),
+                             (100, 200, 2, 1))
+            publish.side_effect = None
+            pp.sync(self.cfg)
+            self.assertEqual(pp.load(check)['lastSuccess'], 300)
+
     def test_units(self):
         pp.make_units(8443)
         text=(pp.UNITS/'pereprava-pp.service').read_text()

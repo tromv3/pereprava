@@ -946,6 +946,14 @@ function subscriptionsPanel(server, st, updateHost) {
   const refresh = async (action = 'status') => {
     current = await call(action);
     draw();
+    if (action === 'sync' && current.installed) {
+      const total = current.total ?? Object.keys(current.users).length;
+      const failed = current.failed?.length || 0;
+      if (!total) return 'Нет подписок для обновления.';
+      const summary = 'Обновлено подписок — ' + (total - failed) + ' из ' + total + '.';
+      if (failed) throw new Error(summary + ' Не удалось обновить — ' + current.failed.map(caption).join(', '));
+      return summary;
+    }
   };
   async function run(text, task, passive = false) {
     if (busy) return;
@@ -1069,8 +1077,11 @@ function subscriptionsPanel(server, st, updateHost) {
     const healthy = current.active && current.expires && current.reachable;
     const expiresSoon = current.expires && Date.parse(current.expires) < Date.now()+86400000;
     const renewalError = current.renewal?.ok === false;
+    const success = Object.hasOwn(current,'lastSuccess') ? current.lastSuccess
+      : (names.length && !current.failed?.length ? current.checked : null);
+    const dateTime = seconds => new Date(seconds * 1000).toLocaleString('ru-RU');
     const controls = h('div',{class:'row'},
-      h('button',{onclick:()=>run('Обновляем…',()=>refresh('sync'))},'Опубликовать изменения'),
+      h('button',{onclick:()=>run('Обновляем подписки…',()=>refresh('sync'))},'Обновить подписки сейчас'),
       h('button',{onclick:()=>run('Проверяем…',()=>refresh())},'Проверить HTTPS'),
       current.ipMode !== undefined && h('button',{onclick:()=>run('Проверяем продление сертификата…',async()=>{
         await call('renew');
@@ -1080,24 +1091,29 @@ function subscriptionsPanel(server, st, updateHost) {
       !current.active && h('button',{onclick:()=>run('Запускаем…',()=>refresh('restart'))},'Перезапустить службы'),
       (st.mode==='exit' || st.bridge_user) && h('button',{onclick:()=>manage('@exit')},'Подписка выхода'),
       h('button',{class:'danger',onclick:removeService},'Удалить сервис…'));
-    content.replaceChildren(
+    content.replaceChildren(...[
       h('div',{class:'pp-summary'},h('strong',{class:healthy?'ok':'fail'},healthy?'HTTPS доступен':!current.active?'Служба остановлена':'Проверьте доступность HTTPS'),h('span',{},current.base)),
       h('p',{class:'hint'},'Сертификат до ' + (current.expires?new Date(current.expires).toLocaleDateString('ru-RU'):'—') +
-        ' · Вход ' + current.host + ' · Последняя проверка ' + (current.checked?new Date(current.checked*1000).toLocaleString('ru-RU'):'ожидается')),
+        ' · Вход ' + current.host),
       current.ipMode !== undefined && h('p',{class:'hint'},(current.ipMode?'Сертификат на IP':'Сертификат на домен')+
         ' · Автопродление каждые 12 часов · Проверка ' + (current.renewal?new Date(current.renewal.time*1000).toLocaleString('ru-RU'):'ожидается')),
       (renewalError || expiresSoon) && h('p',{class:'fail'},(renewalError?'Ошибка автопродления. ':'')+
         (expiresSoon?'До истечения сертификата меньше суток. ':'')+'Проверьте доступность TCP 80 и повторите проверку продления.'),
       !healthy && h('p',{class:'hint'},current.ipMode?'Проверьте IP сервера и доступность порта HTTPS.':'Проверьте DNS и доступность порта сайта с этого компьютера.'),
       current.host !== (server.clientHost || server.host) && h('button',{onclick:()=>run('Меняем адрес…',()=>refresh('host'))},'Применить адрес из настроек'),
-      h('p',{class:'hint'},'Публикация раз в минуту. Для выдачи новой ссылки выберите «Подписка» в строке пользователя.'),
+      h('p',{class:'hint'},'Сервер обновляет подписки раз в минуту. Ссылки остаются прежними.'),
+      names.length > 0 && h('p',{class:'hint'},'Последнее успешное обновление всех подписок — ' +
+        (success ? dateTime(success) : 'нет данных')),
+      !!current.failed?.length && h('p',{class:'fail'},'Последняя попытка ' +
+        (current.checked ? dateTime(current.checked) : '') + ' · Ошибок — ' + current.failed.length),
+      !names.length && h('p',{class:'hint'},'Для выдачи ссылки выберите «Подписка» в строке пользователя.'),
       ...names.map(name=>h('div',{class:'pp-entry'},
         h('strong',{},caption(name)),
         h('span',{class:current.failed?.includes(name)||!current.users[name]?'fail':'hint'},!current.users[name]?'Приостановлена':current.failed?.includes(name)?'Ошибка обновления':'Опубликована'),
-        h('button',{onclick:()=>manage(name)},'Управлять'))),controls);
+        h('button',{onclick:()=>manage(name)},'Управлять'))),controls].filter(Boolean));
   }
   run('Проверяем сервис подписок…',()=>refresh(updateHost?'host':'status'), !updateHost);
-  return {panel,manage,reload:()=>run('Публикуем изменения…',()=>refresh('sync'))};
+  return {panel,manage,reload:()=>run('Обновляем подписки…',()=>refresh('sync'))};
 }
 
 function renderServerBody(body, server, st, updateHost = false) {

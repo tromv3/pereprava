@@ -32,6 +32,11 @@ async function main(){
    const ClipboardSetText=async link=>window.copied=link;
    const QRCode=async link=>'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
    const SubscriptionPanel=async(id,action,user)=>{
+     if(action==='sync'){
+       current.checked=window.partial?200:100;
+       current.failed=window.partial?['alice']:[];
+       if(window.partial) current.lastSuccess=100;
+     }
      if(action==='renew') current.renewal={time:2,ok:true};
      if(action==='revoke') delete current.users[user];
      if(['issue','reissue','show'].includes(action)) {
@@ -59,6 +64,9 @@ async function main(){
   await page.getByText(/Ошибка автопродления/).waitFor();
   await click('Проверить продление');
   await page.getByText(/Ошибка автопродления/).waitFor({state:'detached'});
+  assert.doesNotMatch(await page.locator('.pp-panel').textContent(),/false|undefined|null/);
+  await click('Обновить подписки сейчас');
+  await page.getByText('Нет подписок для обновления.').waitFor();
   await page.evaluate(()=>window.mount('profiles.example.org'));
   await page.getByLabel('По домену').check();
   await page.getByPlaceholder('profiles.example.org').fill('profiles.example.org');
@@ -71,6 +79,17 @@ async function main(){
   await click('Копировать');
   assert.match(await page.evaluate(()=>window.copied),/pp1=1$/);
   await click('Закрыть');
+  await click('Обновить подписки сейчас');
+  await page.getByText('Обновлено подписок — 1 из 1.').waitFor();
+  const success=page.getByText(/Последнее успешное обновление/);
+  const before=await success.textContent();
+  assert.doesNotMatch(before,/нет данных/);
+  await page.evaluate(()=>window.partial=true);
+  await click('Обновить подписки сейчас');
+  await page.getByText(/Обновлено подписок — 0 из 1.*alice/).waitFor();
+  assert.equal(await success.textContent(),before);
+  await page.evaluate(()=>window.partial=false);
+  await click('Обновить подписки сейчас');
   await click('Управлять');
   await click('Перевыпустить');
   await click('Перевыпустить');
