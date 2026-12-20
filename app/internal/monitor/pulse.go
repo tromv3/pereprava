@@ -17,10 +17,10 @@ func Interfaces() string {
 	}
 	var addresses []string
 	for _, iface := range items {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || len(iface.HardwareAddr) == 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if iface.Name == "Pereprava" || iface.Name == "pereprava0" {
+		if strings.EqualFold(iface.Name, "Pereprava") || iface.Name == "pereprava0" {
 			continue
 		}
 		list, err := iface.Addrs()
@@ -39,18 +39,23 @@ func Interfaces() string {
 }
 
 type Pulse struct {
-	last, due int64
-	network   string
-	waiting   bool
+	last    time.Time
+	due     int64
+	network string
+	waiting bool
 }
 
 // Step runs on the native 15 s heartbeat, including when VPN is off.
 // Use wall time since monotonic clocks can pause while the computer sleeps.
 func (p *Pulse) Step(now time.Time, network string, resumed bool) string {
 	t := now.Unix()
-	first := p.last == 0
-	reset := resumed || (!first && (t-p.last > 60 || t < p.last || network != p.network))
-	p.last, p.network = t, network
+	first := p.last.IsZero()
+	// Linux CLOCK_MONOTONIC pauses during suspend. Compare the elapsed wall
+	// time too, so a short suspend does not have to exceed the 60 s fallback.
+	wall := t - p.last.Unix()
+	slept := !first && wall-int64(now.Sub(p.last)/time.Second) > 2
+	reset := resumed || (!first && (wall > 60 || wall < 0 || slept || network != p.network))
+	p.last, p.network = now, network
 	if first || reset {
 		p.due = t + 300
 		p.waiting = reset

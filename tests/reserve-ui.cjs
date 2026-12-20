@@ -90,6 +90,16 @@ await p.evaluate(()=>{window.monitorSignal('reset');window.delayCheck=false;wind
 await p.getByText(/Сеть изменилась/).waitFor();
 await p.evaluate(()=>window.monitorSignal('check'));
 await p.getByText('23%',{exact:true}).waitFor();
+await p.evaluate(()=>{window.finishCheck=null;window.delayCheck=true});
+await click('Проверить сейчас');
+await p.waitForFunction(()=>window.finishCheck);
+await p.evaluate(()=>{
+ window.monitorSignal('reset');
+ window.monitorSignal('check');
+ window.delayCheck=false;
+ window.finishCheck();
+});
+await p.getByText('23%',{exact:true}).waitFor();
 assert.equal(await p.evaluate(()=>window.alerts.length),2);
 assert(!await p.evaluate(()=>localStorage.getItem('vps-checks.a').includes('primary.test')));
 await p.getByLabel('Сервер мониторинга').selectOption('b');

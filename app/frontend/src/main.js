@@ -264,7 +264,7 @@ const HEALTH_EVERY_MS = 5 * 60 * 1000;
 const HEALTH_TITLES = { ok: 'проблем нет', warn: 'есть предупреждения', fail: 'есть проблемы', none: 'не настроен', unknown: 'не проверен' };
 const timeStr = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
-const checking = new Set();
+const checking = new Map();
 const historyKey = id => 'vps-checks.' + id;
 const stamp = t => new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
 const latency = ms => Number.isFinite(ms) ? ms+' мс' : '—';
@@ -366,8 +366,14 @@ function openMonitor(id) {
 async function checkHealth(id) {
   const started=generation();
   const target=state.servers.find(s=>s.id===id);
-  if (!target || checking.has(id)) return;
-  checking.add(id);
+  if (!target) return;
+  const activeCheck=checking.get(id);
+  if(activeCheck){
+    if(activeCheck.started!==started)activeCheck.retry=true;
+    return;
+  }
+  const request={started,retry:false};
+  checking.set(id,request);
   document.querySelectorAll('[data-monitor]').forEach(el=>{if(el.dataset.monitor===id) el.replaceWith(monitorBody(id));});
   let entry;
   try {
@@ -402,6 +408,7 @@ async function checkHealth(id) {
   if(!state.servers.some(s=>s.id===id))return;
   state.health[id] = { ...entry, at: new Date() };
   updateHealthViews(id);
+  if(request.retry&&available())return checkHealth(id);
 }
 
 let recheck=false;
