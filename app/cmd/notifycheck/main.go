@@ -31,6 +31,17 @@ func (p *Probe) Tick(seconds int, phase string) (string, error) {
 	time.Sleep(time.Second)
 	network := "online"
 	if os.Getenv("PP_NETNS_TEST") == "1" {
+		if phase == "gap" {
+			start := time.Now()
+			fmt.Println("pause probe")
+			time.Sleep(2 * time.Second)
+			elapsed := int(time.Since(start).Seconds())
+			fmt.Println("paused seconds", elapsed)
+			if elapsed <= 60 {
+				return "", fmt.Errorf("process pause too short")
+			}
+			seconds = elapsed
+		}
 		if phase == "down" || phase == "up" {
 			fmt.Println("link", phase)
 			for i := 0; i < 100; i++ {
@@ -92,7 +103,7 @@ func main() {
 			go func() {
 				select {
 				case ok = <-probe.done:
-				case <-time.After(90 * time.Second):
+				case <-time.After(140 * time.Second):
 					fmt.Println("timeout")
 				}
 				time.Sleep(2 * time.Second)

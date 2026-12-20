@@ -16,10 +16,19 @@ sudo ip -n "$ns" route add default dev pp-test
 cat > "$tmp/session" <<'SH'
 set -eu
 openbox >/dev/null 2>&1 &
-dunst >/dev/null 2>&1 &
+printf '[global]\nstack_duplicates = false\n' > "$HOME/dunstrc"
+dunst -config "$HOME/dunstrc" >"$HOME/dunst.log" 2>&1 &
 sleep 1
 dunstctl is-paused
-"$HOME/probe"
+"$HOME/probe" &
+app=$!
+while kill -0 "$app" 2>/dev/null && ! grep -q '^pause probe' "$HOME/log"; do sleep .1; done
+if kill -0 "$app" 2>/dev/null; then
+  kill -STOP "$app"
+  sleep 63
+  kill -CONT "$app"
+fi
+wait "$app"
 dunstctl close-all
 sleep 1
 dunstctl history > "$HOME/history"
@@ -33,7 +42,7 @@ PY
 SH
 : >"$tmp/log"
 sudo ip netns exec "$ns" sudo -u "$(id -un)" env HOME="$tmp" PP_NETNS_TEST=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-  timeout 110 dbus-run-session -- xvfb-run -a bash "$tmp/session" >"$tmp/log" 2>&1 &
+  timeout 160 dbus-run-session -- xvfb-run -a bash "$tmp/session" >"$tmp/log" 2>&1 &
 pid=$!
 for state in down up; do
   while kill -0 "$pid" 2>/dev/null && ! grep -q "^link $state" "$tmp/log"; do sleep .2; done

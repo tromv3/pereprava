@@ -16,10 +16,12 @@ async function run(){
  const failed=()=>observeAlert(server,report);
  const recover=()=>observeAlert(server,{...report,xray:true,level:'ok'});
  await failed(); await failed(); await failed();
+ if(!localStorage.getItem('vps-incident.fixture'))throw Error('first notice missing, network='+navigator.onLine);
  await probe.Tick(100,'gap');
  await probe.Tick(115,'stable');
  await confirm(1);
  await recover();
+ if(localStorage.getItem('vps-incident.fixture'))throw Error('first recovery missing');
  await failed();
  await probe.Tick(120,'down');
  await probe.Tick(135,'down');
@@ -31,6 +33,7 @@ async function run(){
  await failed();
  if(localStorage.getItem('vps-incident.fixture'))throw Error('stale failure counted');
  await failed();
+ if(!localStorage.getItem('vps-incident.fixture'))throw Error('second notice missing');
  await probe.Tick(165,'wake');
  await probe.Tick(180,'stable');
  await confirm(3);

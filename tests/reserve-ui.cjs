@@ -5,7 +5,8 @@ try{const p=await browser.newPage();p.setDefaultTimeout(3000);const errors=[];p.
 await p.route('http://localhost/**',r=>r.fulfill({contentType:'text/html',body:'<div id="app"></div>'}));await p.goto('http://localhost/');
 await p.evaluate(()=>{
 window.alerts=[];
-window.runtime=new Proxy({},{get:(_,key)=>async arg=>{
+window.runtime=new Proxy({},{get:(_,key)=>async (arg,fn)=>{
+ if(key==='EventsOnMultiple'&&arg==='monitor')window.monitorSignal=fn;
  if(key==='RequestNotificationAuthorization')return true;
  if(key==='SendNotification')window.alerts.push(arg);
 }});
@@ -13,6 +14,7 @@ window.go={main:{App:new Proxy({
 RecoveryPoints:()=>window.points||[],CreatePoint:id=>{window.points=[{key:'test.point',reason:'manual',time:1700000000000,role:'bridge',port:443,hasPP:true}]},
 RestorePoint:(...params)=>{window.restore=params},
 Health:id=>{
+ if(id==='a'&&window.delayCheck)return new Promise(resolve=>{window.finishCheck=()=>resolve({installed:true,xray:false,ms:20,problems:['Xray'],warnings:[]})});
  if(window.down===id) throw Error('SSH offline');
  return {installed:true,problems:[],warnings:[],ms:12,xray:true,active:'primary.test',
  metrics:{cpu:23,ram:44,disk:50},reserve:{timer:true,candidates:[{name:'backup.test',ok:true,days:50}]},
@@ -81,6 +83,14 @@ await click('Проверить сейчас');
 assert.equal(await p.evaluate(()=>window.alerts.length),2);
 await p.evaluate(()=>{window.down='';delete navigator.onLine});
 await click('Проверить сейчас');
+await p.evaluate(()=>window.delayCheck=true);
+await click('Проверить сейчас');
+await p.waitForFunction(()=>window.finishCheck);
+await p.evaluate(()=>{window.monitorSignal('reset');window.delayCheck=false;window.finishCheck()});
+await p.getByText(/Сеть изменилась/).waitFor();
+await p.evaluate(()=>window.monitorSignal('check'));
+await p.getByText('23%',{exact:true}).waitFor();
+assert.equal(await p.evaluate(()=>window.alerts.length),2);
 assert(!await p.evaluate(()=>localStorage.getItem('vps-checks.a').includes('primary.test')));
 await p.getByLabel('Сервер мониторинга').selectOption('b');
 assert.equal(await p.getByText('monitor-exit').count(),0);
