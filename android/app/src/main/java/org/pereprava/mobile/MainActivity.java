@@ -78,6 +78,12 @@ public class MainActivity extends Activity {
 
     private void style(Button button, int background, int foreground) {
         button.setAllCaps(false);
+        button.setSingleLine(false);
+        button.setHorizontallyScrolling(false);
+        button.setMaxLines(Integer.MAX_VALUE);
+        button.setEllipsize(null);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
         button.setTextColor(foreground);
         button.setMinHeight(dp(52));
         button.setPadding(dp(6), dp(10), dp(6), dp(10));
@@ -188,6 +194,7 @@ public class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
         setContentView(root);
         LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.VERTICAL);
         nav.setBackgroundColor(card);
         nav.setPadding(dp(4), dp(6), dp(4), dp(6));
         String[] names = {"VPN", "Профиль", "Тесты", "Настройки"};
@@ -205,7 +212,20 @@ public class MainActivity extends Activity {
             tab.setText(names[i]);
             tab.setTextSize(13);
             tab.setOnClickListener(v -> showPage(index));
-            nav.addView(tab, new LinearLayout.LayoutParams(0, -2, i == 3 ? 1.35f : 1f));
+        }
+        int needed = dp(8);
+        for (Button tab : tabs)
+            needed += Math.ceil(tab.getPaint().measureText(tab.getText().toString())) + dp(22);
+        int perRow = needed > dp(getResources().getConfiguration().screenWidthDp) ? 2 : 4;
+        for (int i = 0; i < tabs.length; i += perRow) {
+            LinearLayout row = new LinearLayout(this);
+            row.setBaselineAligned(false);
+            nav.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            for (int j = i; j < i + perRow; j++) {
+                Button tab = tabs[j];
+                int width = perRow == 2 ? 0 : (int)Math.ceil(tab.getPaint().measureText(names[j])) + dp(14);
+                row.addView(tab, new LinearLayout.LayoutParams(width, -1, 1));
+            }
         }
         root.addView(nav);
         LinearLayout home = column(bodies[0], 0xff102f43);
@@ -226,8 +246,10 @@ public class MainActivity extends Activity {
         shortcuts.addView(quickPick);
         Button history = new Button(this);
         history.setText("История подключений");
-        style(history,card,INK);
+        style(history, dark ? 0xff214b4c : 0xffd9f4ed, dark ? 0xff9af5de : 0xff00594b);
         shortcuts.addView(history);
+        ((LinearLayout.LayoutParams)quickQr.getLayoutParams()).bottomMargin = dp(8);
+        ((LinearLayout.LayoutParams)quickPick.getLayoutParams()).bottomMargin = dp(8);
         history.setOnClickListener(v -> showHistory());
         quickPick.setOnClickListener(v -> pickProfile());
         LinearLayout profile = column(bodies[1], card);
@@ -393,7 +415,9 @@ public class MainActivity extends Activity {
             ((LinearLayout.LayoutParams)b.getLayoutParams()).topMargin = dp(8);
         }
         style(save, SEA, -1);
-        style(clear, card, dark ? 0xffffa69e : 0xffa63636);
+        style(clear, dark ? 0xff492b34 : 0xffffeeee, dark ? 0xffffb1a9 : 0xff982626);
+        for (Button b : new Button[]{save,clear,connect,disconnect})
+            ((LinearLayout.LayoutParams)b.getLayoutParams()).topMargin = dp(8);
         style(connect, 0xff82e7cc, 0xff102f43);
         style(disconnect, -1, 0xff102f43);
         showPage(saved == null ? 0 : saved.getInt("page", 0));

@@ -177,8 +177,8 @@ td.actions button { margin: 3px 0 3px 6px; }
 }
 .modal h3 { margin: 0 0 8px; }
 .modal p { overflow-wrap: anywhere; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.qr { display: block; margin: 8px auto; width: 280px; height: 280px; background: #fff; border-radius: 6px; }
+.modal-actions { display: flex; flex-wrap:wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.qr { display: block; margin: 8px auto; width: min(280px,100%); height: auto; aspect-ratio:1; background: #fff; border-radius: 6px; }
 .link { font: 12px Consolas, monospace; overflow-wrap: anywhere; user-select: text; }
 .mono { font-family: Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
@@ -288,7 +288,18 @@ th { white-space: nowrap; }
 .timeline .point-row+.point-row {border-top:1px solid var(--line)}
 .connection-summary button {margin-left:auto;padding:10px 16px}
 .connection-summary small,.server-card small,.point-row small {display:block;color:var(--muted);margin-top:4px;font-size:13px}
-.page-title {margin:12px 0}
+.page-title {margin:12px 0;flex-wrap:wrap}
+.main,.modal {overflow-wrap:anywhere}
+.main button,.modal button,.row > *,textarea,select {max-width:100%}
+.main textarea,.modal textarea {box-sizing:border-box}
+.modal,.panel,.row,.monitor-body,.monitor-history,.point-row > * {min-width:0}
+.row input:not([type=checkbox]):not([type=radio]) {min-width:min(180px,100%)}
+.alert-settings {border-radius:12px}
+.server-cards:not(:empty) + .alert-settings {margin-top:20px}
+.alert-settings label {display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-weight:600}
+.alert-settings input[type=checkbox] {margin:3px 0 0;width:16px;height:16px;accent-color:var(--accent)}
+.alert-settings .hint {margin:6px 0 0 26px}
+.alert-feedback:empty {display:none}
 .page-title h3 {margin:0;font-size:16px}
 .server-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:12px}
 .server-card {text-align:left;padding:18px;border-radius:12px;overflow-wrap:anywhere}

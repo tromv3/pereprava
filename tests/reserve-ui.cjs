@@ -47,7 +47,32 @@ ChangeRole:(...args)=>{window.role=args},Uninstall:()=>{window.cleanup=true},Sub
 const fs=require('fs');const dir='app/frontend/dist/assets/';
 await p.addStyleTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.css'))});
 await p.addScriptTag({path:dir+fs.readdirSync(dir).find(n=>n.endsWith('.js'))});
-const click=t=>p.getByText(t,{exact:true}).first().click();
+async function checkLayout(){
+ const issues=await p.evaluate(()=>{
+   const errors=[];
+   const root=document.querySelector('.overlay:last-of-type')||document;
+   for(const box of root.querySelectorAll('.side,.main,.modal,.server-cards,.alert-settings,.page-title,.section-tabs,.connection-summary,.point-row,.modal-actions')){
+     if(box.clientWidth && box.scrollWidth>box.clientWidth+2) errors.push('overflow '+box.className);
+   }
+   const buttons=[...root.querySelectorAll('button')].filter(el=>el.offsetWidth&&el.offsetHeight);
+   for(const [i,el] of buttons.entries()){
+     const a=el.getBoundingClientRect();
+     for(const other of buttons.slice(i+1)){
+       if(el.contains(other)||other.contains(el))continue;
+       const b=other.getBoundingClientRect();
+       if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 &&
+          Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)
+         errors.push('overlap '+el.innerText+' / '+other.innerText);
+     }
+   }
+   const cards=root.querySelector('.server-cards:not(:empty)'), settings=root.querySelector('.alert-settings');
+   if(cards&&settings&&settings.getBoundingClientRect().top-cards.getBoundingClientRect().bottom<16)
+     errors.push('missing VPS panel gap');
+   return errors;
+ });
+ assert.deepEqual(issues,[]);
+}
+const click=async t=>{await checkLayout();await p.getByText(t,{exact:true}).first().click()};
 await p.setViewportSize({width:860,height:650});
 await p.getByText('Быстрое подключение').waitFor();
 assert.equal(await p.locator('.server-card,.server-item').count(),0);
@@ -56,6 +81,11 @@ await p.getByText('Отключено · 1 мин 4 с').waitFor();
 await click('Очистить историю');await click('Очистить');
 await p.getByText('Подключений пока нет.').waitFor();
 await click('Управление VPS');
+for(const [width,height,colorScheme] of [[820,560,'dark'],[1100,760,'light'],[1440,900,'dark']]){
+ await p.setViewportSize({width,height});await p.emulateMedia({colorScheme});await checkLayout();
+ if(process.env.PP_SHOTS)await p.screenshot({path:process.env.PP_SHOTS+'/admin-'+width+'.png'});
+}
+await p.setViewportSize({width:860,height:650});
 await p.getByRole('checkbox',{name:/Уведомлять/}).check();
 await p.getByText('Уведомления включены.').waitFor();
 await p.locator('.server-card').first().waitFor();

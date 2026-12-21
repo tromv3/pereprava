@@ -632,7 +632,7 @@ function showAdmin(){
       !!state.servers.length&&h('button',{class:'link-btn',onclick:()=>openMonitor(state.servers.find(s=>state.health[s.id]?.level==='fail')?.id||state.servers[0].id)},'Мониторинг'),
       h('button',{onclick:()=>openForm(null)},'+ Добавить сервер')),
     serverCards(),
-    h('section',{class:'panel'},h('label',{class:'row'},toggle,'Уведомлять о сбоях VPS и восстановлении'),
+    h('section',{class:'panel alert-settings'},h('label',{},toggle,h('span',{},'Уведомлять о сбоях VPS и восстановлении')),
       h('p',{class:'hint'},'После двух проверок с одной проблемой. Проверяем каждые 5 минут, пока приложение запущено.'),
       feedback)]);
 }

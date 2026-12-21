@@ -17,7 +17,9 @@ final class BridgeArt extends android.view.View {
     }
 
     @Override protected void onDraw(Canvas c) {
-        c.scale(getWidth() / 320f, getHeight() / 112f);
+        float scale = Math.min(getWidth() / 320f, getHeight() / 112f);
+        c.translate((getWidth() - 320 * scale) / 2, (getHeight() - 112 * scale) / 2);
+        c.scale(scale, scale);
         pen.setStyle(Paint.Style.FILL);
         pen.setColor(0xffffc476);
         c.drawCircle(197, 31, 19, pen);
