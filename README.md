@@ -2,18 +2,18 @@
 
 Клиент VLESS + Reality для Windows, Linux и Android. С компьютера можно также настроить собственные VPS по SSH и управлять подписками. Для ручной установки доступны серверные скрипты.
 
-## Скачать [Переправу 0.9.7](https://github.com/tromv3/pereprava/releases/tag/v0.9.7)
+## Скачать [Переправу 0.9.8](https://github.com/tromv3/pereprava/releases/tag/v0.9.8)
 
 | Что установить | Файл |
 | --- | --- |
-| Приложение для Windows x64 | [EXE](https://github.com/tromv3/pereprava/releases/download/v0.9.7/pereprava-0.9.7-windows-amd64.exe) |
-| Графическое приложение для Linux x64 | [tar.gz](https://github.com/tromv3/pereprava/releases/download/v0.9.7/pereprava-0.9.7-linux-amd64.tar.gz) |
-| Клиент для Android | [APK](https://github.com/tromv3/pereprava/releases/download/v0.9.7/pereprava-0.9.7-android.apk) |
-| Издатель подписок для ручной установки на сервер Linux x64 | [pp-sub](https://github.com/tromv3/pereprava/releases/download/v0.9.7/pereprava-0.9.7-pp-sub-linux-amd64) |
+| Приложение для Windows x64 | [EXE](https://github.com/tromv3/pereprava/releases/download/v0.9.8/pereprava-0.9.8-windows-amd64.exe) |
+| Графическое приложение для Linux x64 | [tar.gz](https://github.com/tromv3/pereprava/releases/download/v0.9.8/pereprava-0.9.8-linux-amd64.tar.gz) |
+| Клиент для Android | [APK](https://github.com/tromv3/pereprava/releases/download/v0.9.8/pereprava-0.9.8-android.apk) |
+| Издатель подписок для ручной установки на сервер Linux x64 | [pp-sub](https://github.com/tromv3/pereprava/releases/download/v0.9.8/pereprava-0.9.8-pp-sub-linux-amd64) |
 
 **Если вы настраиваете подписки через приложение на ПК, скачивать `pp-sub` отдельно не нужно.** Приложение уже содержит издатель для серверов Linux x64 и ARM64.
 
-[Контрольные суммы SHA-256](https://github.com/tromv3/pereprava/releases/download/v0.9.7/SHA256SUMS.txt) · [Инструкция для Android](android/README.md) · [Сборка приложения для ПК](app/README.md)
+[Контрольные суммы SHA-256](https://github.com/tromv3/pereprava/releases/download/v0.9.8/SHA256SUMS.txt) · [Инструкция для Android](android/README.md) · [Сборка приложения для ПК](app/README.md)
 
 При переходе с Android Preview сохраните ссылки и настройки. Из-за смены ключа подписи может потребоваться переустановка.
 
@@ -104,6 +104,10 @@ docker run --rm -v "$PWD:/repo" pereprava-linux
 На главной странице можно выбрать профиль и отключить или повторить последнее подключение. «Подключение» открывает настройки клиента. Серверы находятся в «Управление VPS». На странице «Операции» видны выполняемые задачи и последние результаты текущего сеанса. В «Копиях» можно посмотреть локальные точки восстановления даже без связи с VPS.
 
 Выберите сервер в боковом меню. Даже если SSH недоступен, вверху карточки можно выбрать «Изменить SSH» или «Убрать из списка». Удаление карточки стирает сохранённые в ней пароли и лишает доступа к её автокопиям. Повторное добавление того же IP не вернёт эту привязку. На VPS ничего не изменится, выданные ссылки продолжат работать.
+
+### Как подключить телефон по QR-коду
+
+В приложении на ПК откройте «Управление VPS», выберите сервер и откройте подписку пользователя. Передайте изображение с QR-кодом лично или через доверенный канал. На Android при первом запуске нажмите «Добавить из QR-кода», выберите изображение и подтвердите адрес. Затем нажмите «Подключить VPN». [Пошаговая инструкция](android/README.md).
 
 ### История и оповещения в семье
 

@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
         }
     };
     private int card = -1;
-    private Button pick, source, quickPick, star, rename;
+    private Button pick, source, quickPick, star, rename, quickQr, qr;
     private EditText input;
     private String previousSync = "";
     private String profileName = "";
@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
     private final ScrollView[] pages = new ScrollView[4];
     private final Button[] tabs = new Button[4];
     private Button connect, disconnect, save, clear;
-    private TextView headline, details;
+    private TextView headline, details, profileHint;
     private boolean hasProfile, core;
     private int selected;
 
@@ -154,6 +154,12 @@ public class MainActivity extends Activity {
         pick.setEnabled(save.isEnabled() && hasSlots);
         quickPick.setVisibility(hasSlots && !active && !starting ? View.VISIBLE : View.GONE);
         quickPick.setEnabled(pick.isEnabled());
+        quickQr.setVisibility(!hasProfile && !active && !starting ? View.VISIBLE : View.GONE);
+        quickQr.setEnabled(save.isEnabled());
+        qr.setEnabled(save.isEnabled());
+        profileHint.setVisibility(active || starting ? View.VISIBLE : View.GONE);
+        for (Button b : new Button[]{pick, star, rename, source, clear})
+            b.setVisibility(hasSlots ? View.VISIBLE : View.GONE);
         star.setEnabled(save.isEnabled() && hasProfile);
         rename.setEnabled(star.isEnabled());
         source.setEnabled(save.isEnabled() && hasProfile && !subscribed);
@@ -212,6 +218,11 @@ public class MainActivity extends Activity {
         quickPick.setText("Выбрать профиль");
         style(quickPick,PAPER,INK);
         LinearLayout shortcuts = column(bodies[0], card);
+        quickQr = new Button(this);
+        quickQr.setText("Добавить из QR-кода");
+        style(quickQr,PAPER,INK);
+        quickQr.setOnClickListener(v -> chooseQr());
+        shortcuts.addView(quickQr);
         shortcuts.addView(quickPick);
         Button history = new Button(this);
         history.setText("История подключений");
@@ -221,7 +232,7 @@ public class MainActivity extends Activity {
         quickPick.setOnClickListener(v -> pickProfile());
         LinearLayout profile = column(bodies[1], card);
         status = label(profile, "", 16, INK);
-        label(profile, "Отключите VPN перед заменой или удалением профиля.", 14, INK);
+        profileHint = label(profile, "Отключите VPN перед заменой или удалением профиля.", 14, INK);
         LinearLayout layout = column(bodies[2], card);
         label(layout, "Доступ в интернет", 20, INK);
         LinearLayout settings = column(bodies[3], card);
@@ -276,7 +287,7 @@ public class MainActivity extends Activity {
                 }).show();
         });
         source = new Button(this);
-        Button qr = new Button(this);
+        qr = new Button(this);
         for (Button b : new Button[]{pick, star, rename, source, qr}) {
             profile.addView(b);
             style(b, PAPER, INK);
@@ -284,9 +295,8 @@ public class MainActivity extends Activity {
         }
         pick.setOnClickListener(v -> pickProfile());
         source.setOnClickListener(v -> editSource());
-        qr.setText("Загрузить QR из изображения");
-        qr.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 101));
+        qr.setText("Добавить из QR-кода");
+        qr.setOnClickListener(v -> chooseQr());
         input = new EditText(this); input.setMaxLines(4); input.setHint("Подписка Переправы или vless://"); input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE); input.setSaveEnabled(false); profile.addView(input);
         save = new Button(this); save.setText("Проверить и сохранить"); profile.addView(save);
         connect = new Button(this); home.addView(connect);
@@ -323,7 +333,11 @@ public class MainActivity extends Activity {
                     String after = NetworkProbe.activeTransport(this);
                     message = "Внешний IP: " + ip + "\nСеть Android: " + (before.equals(after) ? after : "изменилась во время проверки");
                 }
-                catch (Exception e) { message = "HTTPS-проверка не удалась: " + e.getClass().getSimpleName(); }
+                catch (java.net.SocketTimeoutException e) {
+                    message = "Сервис проверки IP не ответил вовремя. Проверьте Wi-Fi или мобильную сеть и повторите попытку.";
+                } catch (Exception e) {
+                    message = "Не удалось узнать внешний IP. Проверьте интернет кнопкой ниже.";
+                }
                 final String result = message;
                 runOnUiThread(() -> { if (!isDestroyed()) { probeResult.setText(result); probe.setEnabled(true); } });
             }, "network-probe").start();
@@ -383,18 +397,7 @@ public class MainActivity extends Activity {
         style(connect, 0xff82e7cc, 0xff102f43);
         style(disconnect, -1, 0xff102f43);
         showPage(saved == null ? 0 : saved.getInt("page", 0));
-        save.setOnClickListener(v -> {
-            String value = input.getText().toString().trim();
-            if (value.startsWith("https://")) {
-                try { Subscription.key(value); }
-                catch (Exception e) { input.setError("Нужна полная ссылка Переправы с #pp1="); return; }
-                new android.app.AlertDialog.Builder(this).setTitle("Добавить подписку?")
-                    .setMessage("Источник " + java.net.URI.create(value).getHost() +
-                        " сможет менять адрес и ключи VPN. Проверка при импорте и до подключения идёт напрямую, затем каждые 5 минут через текущую сеть. Доверяйте только своему администратору.")
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Добавить", (d,w) -> importFeed(value)).show();
-            } else saveProfile(value, "", 0);
-        });
+        save.setOnClickListener(v -> confirmProfile(input.getText().toString().trim(),false));
         clear.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setMessage("Удалить профиль с телефона?").setNegativeButton("Отмена", null).setPositiveButton("Удалить", (d,w) -> { try { store.clear(); refresh(); } catch(Exception e) { status.setText("Не удалось удалить профиль"); }}).show());
         refresh();
         render();
@@ -577,17 +580,55 @@ public class MainActivity extends Activity {
             }).show();
     }
 
+    private void chooseQr() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 101);
+        } catch (android.content.ActivityNotFoundException e) {
+            showPage(1);
+            input.setError("Выбор изображения недоступен. Вставьте ссылку.");
+        }
+    }
+
+    private void confirmProfile(String value, boolean fromQr) {
+        if (!save.isEnabled()) return;
+        if (value.startsWith("https://")) {
+            try { Subscription.key(value); }
+            catch (Exception e) { input.setError("Нужна полная ссылка Переправы с #pp1="); return; }
+            new android.app.AlertDialog.Builder(this).setTitle("Добавить подписку?")
+                .setMessage("Источник " + java.net.URI.create(value).getHost() +
+                    " сможет менять адрес и ключи VPN. Проверка при импорте и до подключения идёт напрямую, затем каждые 5 минут через текущую сеть. Доверяйте только своему администратору.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Добавить", (d,w) -> {
+                    if (save.isEnabled()) { showPage(1); importFeed(value); }
+                }).show();
+        } else if (fromQr) {
+            Profile profile = Profile.parse(value);
+            new android.app.AlertDialog.Builder(this).setTitle("Добавить профиль?")
+                .setMessage("Сервер " + profile.host + ":" + profile.port +
+                    "\nДобавляйте QR-коды только от тех, кому доверяете.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Добавить", (d,w) -> {
+                    if (save.isEnabled()) { showPage(1); saveProfile(value, "", 0); }
+                }).show();
+        } else saveProfile(value, "", 0);
+    }
+
     private void readImage(android.net.Uri uri) {
         new Thread(() -> {
             try {
                 String link = QrImport.read(getContentResolver(), uri);
                 runOnUiThread(() -> {
                     if (isDestroyed() || isFinishing()) return;
-                    input.setText(link);
-                    status.setText("QR распознан. Проверьте ссылку и сохраните профиль.");
+                    confirmProfile(link,true);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("Нужен QR со ссылкой VLESS или подпиской Переправы."));
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && !isFinishing())
+                        new android.app.AlertDialog.Builder(this).setTitle("QR-код не распознан")
+                            .setMessage("Выберите изображение с QR-кодом подписки Переправы или профиля VLESS.")
+                            .setPositiveButton("Выбрать снова",(d,w)->chooseQr()).setNegativeButton("Отмена",null).show();
+                });
             }
         }, "qr-import").start();
     }
