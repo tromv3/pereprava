@@ -235,7 +235,7 @@ Debug-ключ хранится в игнорируемой папке сбор�
 .\android\tools\build-core.ps1
 ```
 
-Скрипт загружает официальный Android ZIP libXray v26.11.9, проверяет
+Скрипт загружает официальный Android ZIP libXray v26.12.22, проверяет
 размер и SHA-256 из метаданных релиза, извлекает AAR и собирает APK с SDK 35.
 По умолчанию используется JDK из E:\soft\AndroidStudio\jbr; при необходимости
 задайте -Jdk и -Sdk явно. Требуется доступ к GitHub и api.github.com.

@@ -14,6 +14,8 @@ public final class ProfileSmoke {
         SplitRules split = SplitRules.parse("EXAMPLE.org, example.org", "com.example.test");
         if (split.domains.length != 1 || split.packages.length != 1) throw new AssertionError("split dedup");
         String cfg = MobileCoreConfig.config(p, 42, split);
+        if (cfg.contains("\"vnext\"") || !cfg.contains("\"address\":\"vpn.example\",\"port\":443,\"id\":\"" + p.uuid + "\""))
+            throw new AssertionError("flat VLESS settings");
         if (!cfg.contains("\"mtu\":" + MobileCoreConfig.MTU + "}"))
             throw new AssertionError("TUN MTU differs from the Android adapter setting");
         for (int mtu : new int[]{1500,1420,1380,1280}) {

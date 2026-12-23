@@ -162,7 +162,7 @@ func TestWindowsRealTunnel(t *testing.T) {
 	delete(tun, "autoSystemWfpBlockLeak")
 	// The server lives inside this VM. Do not bind its loopback connection to Ethernet.
 	delete(tun, "autoOutboundsInterface")
-	cfg["outbounds"].([]any)[0].(map[string]any)["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["address"] = "127.0.0.1"
+	cfg["outbounds"].([]any)[0].(map[string]any)["settings"].(map[string]any)["address"] = "127.0.0.1"
 	data, _ = json.Marshal(cfg)
 	path := filepath.Join(t.TempDir(), "client.json")
 	if err = os.WriteFile(path, data, 0600); err != nil {

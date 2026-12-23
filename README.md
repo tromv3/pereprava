@@ -2,18 +2,20 @@
 
 Клиент VLESS + Reality для Windows, Linux и Android. С компьютера можно также настроить собственные VPS по SSH и управлять подписками. Для ручной установки доступны серверные скрипты.
 
-## Скачать [Переправу 0.9.9](https://github.com/tromv3/pereprava/releases/tag/v0.9.9)
+При переходе на Xray 26.12.22 сначала обновите клиент ПК. Для моста со старыми выходами запускайте обновление Xray из новой «Переправы». Она проверит перенос выходов до перезапуска. Если обновляете вручную, положите новый `exitctl` рядом с `update-xray.sh`. Перезапуск Xray кратковременно прервёт соединения.
+
+## Скачать [Переправу 0.9.10](https://github.com/tromv3/pereprava/releases/tag/v0.9.10)
 
 | Что установить | Файл |
 | --- | --- |
-| Приложение для Windows x64 | [EXE](https://github.com/tromv3/pereprava/releases/download/v0.9.9/pereprava-0.9.9-windows-amd64.exe) |
-| Графическое приложение для Linux x64 | [tar.gz](https://github.com/tromv3/pereprava/releases/download/v0.9.9/pereprava-0.9.9-linux-amd64.tar.gz) |
-| Клиент для Android | [APK](https://github.com/tromv3/pereprava/releases/download/v0.9.9/pereprava-0.9.9-android.apk) |
-| Издатель подписок для ручной установки на сервер Linux x64 | [pp-sub](https://github.com/tromv3/pereprava/releases/download/v0.9.9/pereprava-0.9.9-pp-sub-linux-amd64) |
+| Приложение для Windows x64 | [EXE](https://github.com/tromv3/pereprava/releases/download/v0.9.10/pereprava-0.9.10-windows-amd64.exe) |
+| Графическое приложение для Linux x64 | [tar.gz](https://github.com/tromv3/pereprava/releases/download/v0.9.10/pereprava-0.9.10-linux-amd64.tar.gz) |
+| Клиент для Android | [APK](https://github.com/tromv3/pereprava/releases/download/v0.9.10/pereprava-0.9.10-android.apk) |
+| Издатель подписок для ручной установки на сервер Linux x64 | [pp-sub](https://github.com/tromv3/pereprava/releases/download/v0.9.10/pereprava-0.9.10-pp-sub-linux-amd64) |
 
 **Если вы настраиваете подписки через приложение на ПК, скачивать `pp-sub` отдельно не нужно.** Приложение уже содержит издатель для серверов Linux x64 и ARM64.
 
-[Контрольные суммы SHA-256](https://github.com/tromv3/pereprava/releases/download/v0.9.9/SHA256SUMS.txt) · [Инструкция для Android](android/README.md) · [Сборка приложения для ПК](app/README.md)
+[Контрольные суммы SHA-256](https://github.com/tromv3/pereprava/releases/download/v0.9.10/SHA256SUMS.txt) · [Инструкция для Android](android/README.md) · [Сборка приложения для ПК](app/README.md)
 
 При переходе с Android Preview сохраните ссылки и настройки. Из-за смены ключа подписи может потребоваться переустановка.
 

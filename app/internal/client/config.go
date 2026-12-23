@@ -65,16 +65,14 @@ func Config(l Link, o Options) ([]byte, error) {
 	if l.UUID == "" {
 		return nil, errors.New("нет ссылки на сервер")
 	}
-	user := map[string]any{"id": l.UUID, "encryption": "none"}
+	settings := map[string]any{"address": l.Host, "port": l.Port, "id": l.UUID, "encryption": "none"}
 	if l.Flow != "" {
-		user["flow"] = l.Flow
+		settings["flow"] = l.Flow
 	}
 	proxy := map[string]any{
 		"tag":      "proxy",
 		"protocol": "vless",
-		"settings": map[string]any{"vnext": []any{map[string]any{
-			"address": l.Host, "port": l.Port, "users": []any{user},
-		}}},
+		"settings": settings,
 		"streamSettings": map[string]any{
 			"network":  "tcp",
 			"security": "reality",

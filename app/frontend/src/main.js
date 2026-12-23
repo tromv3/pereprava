@@ -647,6 +647,10 @@ function renderEmpty(){
     problem.append(h('p',{class:cs.error?'error':'notice'},state.profileError||cs.error||cs.notice));
   state.profileError='';
   const resume=async e=>{
+    if(saved.tun && cs.os==='windows' && cs.tunReady===false){
+      await openClient('', true);
+      return;
+    }
     const btn=e.currentTarget;
     btn.disabled=true;btn.textContent='Подключаюсь…';
     try{
@@ -654,8 +658,7 @@ function renderEmpty(){
       await refreshClient();
       if(state.view==='empty')renderEmpty();
     }catch(err){
-      problem.replaceChildren(h('p',{class:'error'},msg(err)));
-      btn.disabled=false;btn.textContent='Быстрое подключение';
+      if(state.view==='empty') await openClient(msg(err));
     }
   };
   const stop=async e=>{
@@ -2277,17 +2280,21 @@ async function refreshClient() {
   try { state.client = await ClientState(); } catch { state.client = null; }
 }
 
-async function openClient() {
+async function openClient(reason, focusMode=false) {
   state.view = 'client';
   state.selected = null;
   await refreshClient();
-  if(state.view==='client') renderClient();
+  if(state.view!=='client')return;
+  const failure=typeof reason==='string'?reason:'';
+  renderClient(failure);
+  if(failure || focusMode) document.querySelector('input[name="cmode"]:checked')?.scrollIntoView({block:'center'});
 }
 
-function renderClient() {
+function renderClient(reason='') {
   const cs = state.client || {};
   const saved = cs.saved || {};
   const errorBox = h('div');
+  if(reason) errorBox.append(h('div',{class:'error'},reason));
   const showError = (e) => errorBox.replaceChildren(h('div', { class: 'error' }, msg(e)));
   const logBox = h('div', { class: 'log', hidden: !(cs.log || []).length }, (cs.log || []).join('\n'));
 
@@ -2423,7 +2430,7 @@ function renderClient() {
   };
   const modeRadios = Object.entries(CLIENT_MODES).map(([key, [label]]) => {
     const r = h('input', { type: 'radio', name: 'cmode', checked: key === mode, style: 'width:auto;margin-right:6px' });
-    r.addEventListener('change', () => { mode = key; showMode(); });
+    r.addEventListener('change', () => { mode = key; errorBox.replaceChildren(); showMode(); });
     return h('label', { style: 'margin-right:16px;cursor:pointer' }, r, label);
   });
   showMode();
@@ -2479,12 +2486,12 @@ function renderClient() {
     h('div', { class: 'panel' }, h('h3', {}, 'Подключение с этого компьютера'),
       h('p', { class: 'hint', style: 'margin-bottom:10px' },
         'Встроенный клиент: Xray запускается на этом компьютере и подключается к вашему серверу, отдельная программа вроде v2rayN не нужна. При первом подключении Xray скачается с GitHub.'),
-      errorBox,
       !!state.servers.length&&h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcServer, 'Из панели · автообновление ссылки'),
       !!state.servers.length&&h('label', {style:'display:block;margin:8px 22px'}, exitMode, ' Подключаться напрямую к выходной ноде'),
       !!state.servers.length&&h('div', { class: 'row', style: 'margin:0 0 12px 22px' }, serverSel, userSel),
       h('label', { style: 'display:block;cursor:pointer;margin-bottom:6px' }, srcLink, 'Подписка Переправы или своя ссылка VLESS'),
       personal,
+      errorBox,
       h('h4', {}, 'Режим'),
       h('div', { style: 'margin-bottom:6px' }, modeRadios), modeHint, adminBox, killBox,
       h('p',{class:'hint'},'Клиент проверяет HTTPS через прокси каждые 15 секунд и переподключается при сбоях, смене сети и после сна.'),

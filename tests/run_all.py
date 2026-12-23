@@ -11,7 +11,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = ["test_exitctl.py", "test_sni_check.py", "test_sni_scan.py", "test_sni_reserve.py", "test_recovery.py"]
 if sys.platform.startswith("linux"):
-    TESTS.append("test_cleanup.py")
+    TESTS.extend(["test_cleanup.py", "test_update_xray.py"])
 
 
 def main():

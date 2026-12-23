@@ -1,7 +1,7 @@
 # Downloads the pinned upstream release, verifies GitHub's SHA-256 digest,
 # and extracts only the expected AAR. Run with normal Windows network access.
 $ErrorActionPreference = 'Stop'
-$tag = 'v26.11.9'
+$tag = 'v26.12.22'
 $base = 'https://api.github.com/repos/XTLS/libXray/releases/tags/'
 $release = Invoke-RestMethod -Uri ($base + $tag) -Headers @{ 'User-Agent' = 'Pereprava-Android'; Accept = 'application/vnd.github+json' } -TimeoutSec 30
 $assets = @($release.assets | Where-Object name -eq 'libxray-android.zip')

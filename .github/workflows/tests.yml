@@ -103,10 +103,12 @@ jobs:
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP/xray.zip"
-          curl.exe -fsSL --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip -o $zip
-          if ((Get-FileHash $zip).Hash -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
+          curl.exe -fsSL --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip -o $zip
+          if ((Get-FileHash $zip).Hash -ne '911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d') { throw 'Xray checksum mismatch' }
           Expand-Archive $zip "$env:RUNNER_TEMP/pp-xray"
           $env:PP_TUN_DIR = "$env:RUNNER_TEMP/pp-xray"
+          python ../tests/server-xray.py "$env:PP_TUN_DIR/xray.exe"
+          if ($LASTEXITCODE) { exit 1 }
           go test ./internal/client -run TestWindowsRealTunnel -v -count=1 -timeout 120s
       - run: go test ./... -count=1
 

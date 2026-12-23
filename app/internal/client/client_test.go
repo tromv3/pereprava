@@ -38,6 +38,11 @@ func TestConfig(t *testing.T) {
 	}
 	var cfg map[string]any
 	json.Unmarshal(data, &cfg)
+	settings := cfg["outbounds"].([]any)[0].(map[string]any)["settings"].(map[string]any)
+	if settings["vnext"] != nil || settings["address"] != l.Host || settings["port"] != float64(l.Port) ||
+		settings["id"] != l.UUID || settings["encryption"] != "none" || settings["flow"] != l.Flow {
+		t.Fatal("expected flat VLESS settings for Xray 26.12.22")
+	}
 	s := string(data)
 	for _, want := range []string{`"publicKey": "PUBKEY1234567890abcdefXYZ"`, `"serverName": "site.example"`, `"flow": "xtls-rprx-vision"`,
 		`"port": 10880`, `"port": 10881`, `"listen": "127.0.0.1"`, `"domain:ru"`, `"geoip:ru"`} {

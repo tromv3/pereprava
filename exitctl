@@ -116,13 +116,36 @@ def die(msg):
     sys.exit(1)
 
 
+def flatten_vless(config):
+    """Convert only single-target VLESS outbounds without losing options."""
+    for out in config.get("outbounds", []):
+        settings = out.get("settings", {})
+        if out.get("protocol") != "vless" or "vnext" not in settings:
+            continue
+        targets = settings["vnext"]
+        if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+            die("VLESS: требуется ровно один адрес в vnext")
+        endpoint = dict(targets[0])
+        users = endpoint.pop("users", None)
+        if not isinstance(users, list) or len(users) != 1 or not isinstance(users[0], dict):
+            die("VLESS: требуется ровно один пользователь в vnext")
+        flat = {k: v for k, v in settings.items() if k != "vnext"}
+        for part in (endpoint, users[0]):
+            if flat.keys() & part.keys() or "vnext" in part:
+                die("VLESS: конфликт параметров при переносе vnext")
+            flat.update(part)
+        out["settings"] = flat
+    return config
+
+
 def load(path, default=None):
     if not os.path.exists(path):
         if default is not None:
             return default
         die(f"не найден {path}")
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+        return flatten_vless(data) if path == EXITS else data
 
 
 def save(path, data):
@@ -201,7 +224,7 @@ def write_and_test(base, ex, conf_path=None):
     try:
         if conf_path is None:
             save(BASE, base)
-            save(EXITS, ex)
+            save(EXITS, flatten_vless(ex))
             args = [XRAY, "run", "-test", "-confdir", CONF_DIR]
         else:
             save(conf_path, base)
@@ -419,13 +442,14 @@ def parse_vless(link, name=None):
     return {
         "tag": PREFIX + nm,
         "protocol": "vless",
-        "settings": {"vnext": [{"address": host, "port": port, "users": [user]}]},
+        "settings": {"address": host, "port": port, **user},
         "streamSettings": ss,
     }
 
 
 def info(o):
-    v = o["settings"]["vnext"][0]
+    flatten_vless({"outbounds": [o]})
+    v = o["settings"]
     s = o.get("streamSettings", {})
     return v["address"], v["port"], f'{s.get("network", "tcp")}/{s.get("security", "none")}'
 
@@ -1403,7 +1427,7 @@ def reserve_bridge(name, profile):
         die("связанный выход не найден")
     old, new = outbound["streamSettings"], remote["streamSettings"]
     if (old.get("security") != "reality" or new.get("security") != "reality" or
-            outbound["settings"]["vnext"] != remote["settings"]["vnext"]):
+            outbound["settings"] != remote["settings"]):
         die("параметры подписки не соответствуют выходу")
     actual, incoming = old["realitySettings"], new["realitySettings"]
     if any(actual.get(k) != incoming.get(k) for k in ("publicKey", "shortId")):
@@ -3173,6 +3197,9 @@ def dispatch(a):
         print(__doc__.strip())
         return
     c = a[0]
+    if c == "upgrade-vless":
+        save(EXITS, load(EXITS))
+        return
     if c == "recovery" and len(a) == 2:
         return recovery_command(a[1])
     if c == "list":

@@ -491,7 +491,7 @@ c, o, e = cli("direct", "add", "example.ru")
 expect("direct на лету: правило user-direct первым", c == 0 and not restarts and calls() == ["adrules"] and api_calls[0][2]["routing"]["rules"][0]["ruleTag"] == "user-direct", (o, e, calls()))
 b_now, ex_now = read_base(), json.load(open(exits_path))
 old_ex = json.loads(json.dumps(ex_now))
-ex_now["outbounds"][0]["settings"]["vnext"][0]["port"] = 8443
+ex_now["outbounds"][0]["settings"]["port"] = 8443
 reset()
 with contextlib.redirect_stdout(io.StringIO()):
     restarted = ex.apply_routing_change(b_now, ex_now, old_ex)
@@ -1012,6 +1012,8 @@ ex_exits = {"outbounds": [{"tag": "exit-nl1", "protocol": "vless",
 exits_path = os.path.join(tmp, "20_exits.json")
 open(exits_path, "w").write(json.dumps(ex_exits))
 c, o, e = cli("exit", "sni", "nl1", "new.example", "--json")
+flat = json.load(open(exits_path))["outbounds"][0]["settings"]
+expect("VLESS: старый выход обновлён", "vnext" not in flat and flat["port"] == 443 and flat["id"].startswith("uuuu"))
 rs = json.load(open(exits_path))["outbounds"][0]["streamSettings"]["realitySettings"]
 expect("exit sni: serverName выхода обновлён",
        c == 0 and rs["serverName"] == "new.example" and json.loads(o)["changed"] is True, (o, e))

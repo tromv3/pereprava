@@ -20,7 +20,7 @@ Health:id=>{
  metrics:{cpu:23,ram:44,disk:50},reserve:{timer:true,candidates:[{name:'backup.test',ok:true,days:50}]},
  exits:id==='a'?[{name:'monitor-exit',ok:true,ms:42}]:[]};
 },
-ClientState:()=>({running:!!window.switchTest,tunReady:true,killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
+ClientState:()=>({running:!!window.switchTest,os:'windows',tunReady:!window.noAdmin,tunHint:'Нужны права администратора',killSwitch:!!window.locked,saved:{link:'vless://fixture',tun:true,directSites:'example.org'}}),
 ClientDisconnect:()=>{window.locked=false},
 SessionHistory:clear=>{
  if(clear)window.cleared=true;
@@ -36,7 +36,7 @@ ClientProfile:(action,name,value)=>{
  }
  if(action==='delete')window.savedProfiles=[];
 },
-ClientConnect:r=>{window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
+ClientConnect:r=>{if(window.failQuick)throw Error('Порт занят');window.quick=r},DeleteServer:id=>{window.removed=id},UninstallWithoutBackup:(...args)=>{window.erase=args},
 ListServers:()=>[{id:'a',name:'Bridge',host:'192.0.2.10',user:'admin',port:22},{id:'b',name:'Выход',host:'b',user:'admin',port:22},{id:'offline',name:'Offline',host:'192.0.2.99'}].filter(s=>s.id!==window.removed),
 Status:id=>id==='offline'?Promise.reject(Error('SSH unavailable')):({mode:id==='a'?'bridge':'exit',installed:true,xray:{active:true},memory:{},disk:{},sni:'example.org',port:443,capabilities:{simple:true,bridge:true,exit:true}}),
 ExitLink:()=> 'vless://fixture',CheckReach:()=>{throw Error('SSH')},ListExits:()=>({exits:[{name:'nl',address:'b',port:443}]}),
@@ -75,6 +75,19 @@ async function checkLayout(){
 const click=async t=>{await checkLayout();await p.getByText(t,{exact:true}).first().click()};
 await p.setViewportSize({width:860,height:650});
 await p.getByText('Быстрое подключение').waitFor();
+await p.evaluate(()=>{window.noAdmin=true;window.failQuick=true});
+await click('Быстрое подключение');
+await p.getByText('Перезапустить от администратора').waitFor();
+await p.getByText(/Порт занят/).waitFor();
+await p.getByLabel('Системный прокси').check();
+await click('Главная');
+await p.evaluate(()=>{window.failQuick=false});
+await click('Быстрое подключение');
+await p.getByText('Перезапустить от администратора').waitFor();
+assert.equal(await p.evaluate(()=>window.quick),undefined);
+await p.evaluate(()=>{window.noAdmin=false});
+await click('Подключение');
+await click('Главная');
 assert.equal(await p.locator('.server-card,.server-item').count(),0);
 await click('История');
 await p.getByText('Отключено · 1 мин 4 с').waitFor();

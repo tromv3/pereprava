@@ -32,7 +32,7 @@ final class MobileCoreConfig {
     static String config(Profile p, int tunFd, SplitRules split, int mtu) {
         if (tunFd < 0) throw new IllegalArgumentException("invalid TUN fd");
         // Android owns routes and DNS through VpnService; no autoSystemRoutingTable.
-        String user = "{\"id\":" + quote(p.uuid) + ",\"encryption\":\"none\"" + (p.flow.isEmpty() ? "" : ",\"flow\":" + quote(p.flow)) + "}";
+        String user = "\"id\":" + quote(p.uuid) + ",\"encryption\":\"none\"" + (p.flow.isEmpty() ? "" : ",\"flow\":" + quote(p.flow));
         StringBuilder exceptions = new StringBuilder();
         for (String domain : split.domains) { if (exceptions.length() > 0) exceptions.append(','); exceptions.append(quote("domain:" + domain)); }
         String directRule = exceptions.length() == 0 ? "" : ",{\"inboundTag\":[\"tun\"],\"domain\":[" + exceptions + "],\"outboundTag\":\"direct\"}";
@@ -42,7 +42,7 @@ final class MobileCoreConfig {
         return "{\"env\":{\"xray.tun.fd\":" + quote(Integer.toString(tunFd)) + "},"
             + "\"log\":{\"loglevel\":\"warning\",\"access\":\"none\"},"
             + "\"inbounds\":[{\"tag\":\"tun\",\"protocol\":\"tun\",\"settings\":{\"name\":\"pereprava\",\"mtu\":" + checkedMtu(mtu) + "},\"sniffing\":{\"enabled\":true,\"destOverride\":[\"http\",\"tls\",\"quic\"],\"routeOnly\":true}}],"
-            + "\"outbounds\":[{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":" + quote(p.host) + ",\"port\":" + p.port + ",\"users\":[" + user + "]}]},"
+            + "\"outbounds\":[{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"address\":" + quote(p.host) + ",\"port\":" + p.port + "," + user + "},"
             + "\"streamSettings\":{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"serverName\":" + quote(p.sni) + ",\"publicKey\":" + quote(p.publicKey) + ",\"shortId\":" + quote(p.shortId) + ",\"fingerprint\":" + quote(p.fingerprint) + "}}},"
             + "{\"tag\":\"dns\",\"protocol\":\"dns\"},{\"tag\":\"direct\",\"protocol\":\"freedom\",\"settings\":{\"domainStrategy\":\"UseIP\"}}],"
             + "\"dns\":{\"tag\":\"dns-upstream\",\"servers\":[\"1.1.1.1\",\"8.8.8.8\"],\"queryStrategy\":\"UseIPv4\"},"

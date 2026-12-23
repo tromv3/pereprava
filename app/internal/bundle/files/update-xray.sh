@@ -21,25 +21,57 @@ OLD=$("$BIN" version | awk 'NR==1{print $2}')
 install -m 755 "$SRC/xray" "$BIN.new"
 NEW=$("$BIN.new" version | awk 'NR==1{print $2}')
 
-if ! "$BIN.new" run -test "${TEST[@]}" >/dev/null 2>&1; then
-  rm -f "$BIN.new"
-  echo "Xray $NEW не принимает текущий конфиг, оставлен $OLD."
-  exit 1
-fi
-
 # Счётчики трафика живут до перезапуска Xray: сохраняем их в учёт exitctl (на выходе его нет).
 [ -x /usr/local/bin/exitctl ] && [ -f /usr/local/etc/xray/conf.d/00_base.json ] && /usr/local/bin/exitctl user enforce >/dev/null 2>&1 || true
-cp -p "$BIN" "$BIN.bak"
+CONF=/usr/local/etc/xray/conf.d
+EXITS="$CONF/20_exits.json"
+TOOL=/usr/local/bin/exitctl
+HELPER="$(dirname "$0")/exitctl"
+WORK=$(mktemp -d /usr/local/etc/xray/.upgrade.XXXXXXXX)
+changed=0
+switched=0
+rollback() {
+  local rc=$?
+  trap - EXIT
+  if (( rc != 0 )); then
+    if (( changed )); then
+      cp -p "$WORK/original" "$EXITS"
+      if [ -f "$WORK/tool" ]; then cp -p "$WORK/tool" "$TOOL"; fi
+    fi
+    if (( switched )); then
+      mv "$WORK/binary" "$BIN"
+      systemctl restart xray || { echo "Не удалось восстановить службу. Копии: $WORK"; exit 1; }
+    fi
+    echo "Обновление Xray $NEW отменено, оставлен $OLD."
+  fi
+  rm -f "$BIN.new"
+  rm -rf -- "$WORK"
+  exit "$rc"
+}
+trap rollback EXIT
+if [ -d "$CONF" ]; then
+  exec 9>/usr/local/etc/xray/exitctl-users.json.lock
+  flock -w 30 9
+fi
+if ! "$BIN.new" run -test "${TEST[@]}" >/dev/null 2>&1; then
+  [ -f "$EXITS" ] && [ -f "$HELPER" ] || exit 1
+  [ ! -L "$EXITS" ] || exit 1
+  cp -p "$EXITS" "$WORK/original"
+  cp -R "$CONF" "$WORK/staged"
+  XRAY_CONF_DIR="$WORK/staged" python3 "$HELPER" upgrade-vless
+  "$BIN.new" run -test -confdir "$WORK/staged" >/dev/null
+  if [ -x "$TOOL" ]; then cp -p "$TOOL" "$WORK/tool"; fi
+  changed=1
+  mv "$WORK/staged/20_exits.json" "$EXITS"
+  if [ -f "$WORK/tool" ]; then install -m 755 "$HELPER" "$TOOL"; fi
+  "$BIN.new" run -test "${TEST[@]}" >/dev/null
+fi
+cp -p "$BIN" "$WORK/binary"
 mv "$BIN.new" "$BIN"
+switched=1
 systemctl restart xray
 sleep 2
-if [ "$(systemctl is-active xray)" != active ]; then
-  mv "$BIN.bak" "$BIN"
-  systemctl restart xray
-  echo "Xray $NEW не запустился, возвращён $OLD."
-  exit 1
-fi
-rm -f "$BIN.bak"
+systemctl is-active --quiet xray
 
 if [ "$OLD" = "$NEW" ]; then
   echo "Xray $NEW уже последней версии, переустановлен и перезапущен."
